@@ -12,6 +12,9 @@ services:
       - path: .env
         required: false
 
+    environment:
+      COP_LISTEN_HOST: 0.0.0.0
+
     networks:
       - proxy
 
