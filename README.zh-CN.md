@@ -145,6 +145,31 @@ Error from provider (Console Go): Upstream request failed:
 
 A 关闭时**既不采集也不回填**(`proxyRequest` 里两处都由 `cfg.reasoning.replay` 门控),完全退回纯透传,不会为回放而解析 body。
 
+### 结构化工具结果(`input/<i>/output` 400)
+
+Cursor 以 Responses 格式发送对话,工具结果落在 `function_call_output` 项的 `output` 字段。上游 schema 只接受字符串或 content parts 数组,而 Cursor 会原样转发结构化结果(MCP 工具返回对象)或 `null`。只要有一项如此,整单请求被拒:
+
+```
+[validation_error] Validation failed: input/6/output: must be string;
+input/6/output: must be array; input/6/output: must match a schema in anyOf
+```
+
+由于历史每轮重放,该会话会永久卡死(重启客户端无效),而新会话正常。代理在转发前归一化 `input[].output`:对象序列化为 JSON 文本、`null` 变空文本、不合规的 part 降级为文本(合法的 text/image/file part 保留)。内容从不丢弃,只重新编码。
+
+每次改写都会记日志:
+
+```
+[sanitize] input[6].output: object{structured,nested} -> string({"structured":true,...})
+```
+
+任何带 schema 路径的 4xx 都会与请求项对上(只输出形状,绝不回显内容):
+
+```
+[upstream] schema error -> input[6] type=function_call_output role=- keys=[type,call_id,output] output=object{structured,nested}
+```
+
+CI 部署任务会在容器内跑一次真实的端到端验证(`tests/e2e/structured-output.js`):索引 6 的结构化工具输出不得再以 `input/6/output` 被拒。
+
 ### 上游 401 / 其它错误如何确诊
 
 `log.upstreamErrors`(默认开)会把上游返回的 4xx/5xx 响应体写进日志:

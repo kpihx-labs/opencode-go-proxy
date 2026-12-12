@@ -145,6 +145,41 @@ So only B is enabled by default (it only retries once when the upstream reports 
 
 When A is off it **neither captures nor fills back** (both call sites in `proxyRequest` are gated on `cfg.reasoning.replay`), so the proxy falls back to pure pass-through and never parses the body for replay.
 
+### Structured tool results (`input/<i>/output` 400)
+
+Cursor sends the conversation in the Responses format, so each tool result is a
+`function_call_output` item. The upstream schema accepts `output` as a string or as an array
+of content parts, but Cursor can forward a structured result (MCP tools return objects) or
+`null`. One such item rejects the whole request:
+
+```
+[validation_error] Validation failed: input/6/output: must be string;
+input/6/output: must be array; input/6/output: must match a schema in anyOf
+```
+
+Since the history is replayed on every turn, the conversation stays blocked forever
+(restarting the client changes nothing) while a fresh chat works. The proxy normalizes
+`input[].output` before forwarding: objects are serialized to JSON text, `null` becomes empty
+text, and non-conforming parts are downgraded to text (valid text/image/file parts are kept).
+Content is never dropped, only re-encoded.
+
+Every rewrite is logged:
+
+```
+[sanitize] input[6].output: object{structured,nested} -> string({"structured":true,...})
+```
+
+And on any 4xx carrying a schema path, the proxy correlates it with the request item (shape
+only, never the content):
+
+```
+[upstream] schema error -> input[6] type=function_call_output role=- keys=[type,call_id,output] output=object{structured,nested}
+```
+
+The CI deploy job runs a real end-to-end check of this path
+(`tests/e2e/structured-output.js`, executed inside the container): a structured tool output at
+index 6 must not come back as `input/6/output`.
+
 ### Diagnosing upstream 401s (and other errors)
 
 `log.upstreamErrors` (on by default) writes the upstream 4xx/5xx response body into the log:

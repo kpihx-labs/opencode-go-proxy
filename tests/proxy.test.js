@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const proxy = require('../cursor-opencode-proxy.js');
 
-// ---------- 测试辅助 ----------
+// ---------- Test helpers ----------
 const tmpDirs = [];
 function writeTmp(content) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cop-'));
@@ -26,9 +26,9 @@ const VALID = {
   log: { headers: true, body: false },
 };
 
-// ---------- 任务 1:配置加载器 ----------
+// ---------- Task 1: config loader ----------
 
-test('loadConfig: 完整配置通过校验,环境变量覆盖生效', () => {
+test('loadConfig: full config passes validation, env overrides win', () => {
   const cfg = proxy.loadConfig(makeConfigFile(VALID), {
     COP_PORT: '9000', COP_BASE_URL: 'https://env.example.com/v1/', COP_API_KEY: 'env-key',
   });
@@ -39,7 +39,7 @@ test('loadConfig: 完整配置通过校验,环境变量覆盖生效', () => {
   assert.equal(cfg.log.headers, true);
 });
 
-test('loadConfig: 无环境变量时使用文件值与默认值', () => {
+test('loadConfig: file values and defaults without env vars', () => {
   const minimal = { baseUrl: 'https://api.example.com/v4', apiKey: 'k' };
   const cfg = proxy.loadConfig(makeConfigFile(minimal), {});
   assert.equal(cfg.port, 8787);
@@ -50,25 +50,25 @@ test('loadConfig: 无环境变量时使用文件值与默认值', () => {
   assert.equal(cfg.log.body, false);
 });
 
-test('loadConfig: 非法 JSON 抛出异常', () => {
+test('loadConfig: invalid JSON throws', () => {
   const file = writeTmp('{ not json');
   assert.throws(() => proxy.loadConfig(file, {}), /invalid JSON/);
 });
 
-test('loadConfig: 缺失必填字段抛出异常(报 missing: baseUrl)', () => {
+test('loadConfig: missing required field throws (missing: baseUrl)', () => {
   const file = writeTmp(JSON.stringify({ port: 8787 }));
   assert.throws(() => proxy.loadConfig(file, {}), /missing: baseUrl/);
 });
 
-test('loadConfig: 非法 strategy 抛出异常', () => {
+test('loadConfig: invalid strategy throws', () => {
   const bad = { ...VALID, session: { ...VALID.session, strategy: 'bogus' } };
   const file = makeConfigFile(bad);
   assert.throws(() => proxy.loadConfig(file, {}), /session\.strategy/);
 });
 
-// ---------- 任务 2:纯函数 ----------
+// ---------- Task 2: pure functions ----------
 
-test('loadConfig: 顶层 JSON null 抛出明确错误', () => {
+test('loadConfig: top-level JSON null throws a clear error', () => {
   const file = writeTmp('null');
   assert.throws(() => proxy.loadConfig(file, {}), /must be a JSON object/);
 });
@@ -77,20 +77,20 @@ test('buildUpstreamPath: /v1/xxx → baseUrl + /xxx', () => {
   assert.equal(proxy.buildUpstreamPath('https://api.example.com/v4', '/v1/chat/completions'), '/v4/chat/completions');
 });
 
-test('buildUpstreamPath: baseUrl 带 /v1 不产生 //v1', () => {
+test('buildUpstreamPath: baseUrl with /v1 does not produce //v1', () => {
   assert.equal(proxy.buildUpstreamPath('https://api.example.com/v1', '/v1/chat/completions'), '/v1/chat/completions');
 });
 
-test('buildUpstreamPath: 非 /v1 开头原样拼接', () => {
+test('buildUpstreamPath: non-/v1 paths are appended as-is', () => {
   assert.equal(proxy.buildUpstreamPath('https://api.example.com/v4', '/chat/completions'), '/v4/chat/completions');
   assert.equal(proxy.buildUpstreamPath('https://api.example.com/v4', '/models'), '/v4/models');
 });
 
-test('buildUpstreamPath: baseUrl 根路径', () => {
+test('buildUpstreamPath: baseUrl at root', () => {
   assert.equal(proxy.buildUpstreamPath('https://api.example.com', '/v1/chat/completions'), '/chat/completions');
 });
 
-test('filterHeaders: 过滤 hop-by-hop 头并小写化', () => {
+test('filterHeaders: drops hop-by-hop headers and lowercases names', () => {
   const out = proxy.filterHeaders({
     'Content-Type': 'application/json',
     Connection: 'keep-alive',
@@ -100,7 +100,7 @@ test('filterHeaders: 过滤 hop-by-hop 头并小写化', () => {
   assert.deepEqual(out, { 'content-type': 'application/json', 'x-session-id': 'abc' });
 });
 
-test('resolveSession: 探测顺序 x-session-id → x-client-session-id → x-request-id', () => {
+test('resolveSession: probe order x-session-id → x-client-session-id → x-request-id', () => {
   const m = proxy.createSessionManager({ strategy: 'auto', header: 'x-opencode-session', staticId: 'sid', ttlMs: 100 });
   const a = proxy.resolveSession(m, { 'x-request-id': 'r1', 'x-client-session-id': 'c1', 'x-session-id': 's1' });
   const b = proxy.resolveSession(m, { 'x-request-id': 'r2', 'x-client-session-id': 'c1' });
@@ -110,14 +110,14 @@ test('resolveSession: 探测顺序 x-session-id → x-client-session-id → x-re
   assert.notEqual(c, b);
 });
 
-test('resolveSession: per-request 每次不同;static 固定值', () => {
+test('resolveSession: per-request differs each time; static is fixed', () => {
   const m1 = proxy.createSessionManager({ strategy: 'per-request', header: 'x-opencode-session', staticId: 'sid', ttlMs: 100 });
   assert.notEqual(proxy.resolveSession(m1, {}), proxy.resolveSession(m1, {}));
   const m2 = proxy.createSessionManager({ strategy: 'static', header: 'x-opencode-session', staticId: 'fixed-id', ttlMs: 100 });
   assert.equal(proxy.resolveSession(m2, {}), 'fixed-id');
 });
 
-test('resolveSession: TTL 过期后同 key 生成新 UUID', () => {
+test('resolveSession: expired TTL yields a new UUID for the same key', () => {
   const m = proxy.createSessionManager({ strategy: 'auto', header: 'x-opencode-session', staticId: 'sid', ttlMs: 30 });
   const v1 = proxy.resolveSession(m, { 'x-session-id': 's9' });
   m.entries.get('s9').createdAt -= 100;
@@ -125,41 +125,41 @@ test('resolveSession: TTL 过期后同 key 生成新 UUID', () => {
   assert.notEqual(v1, v2);
 });
 
-test('resolveSession: 无任何会话头时设备级兜底头 cf-warp-tag-id 复用同一 UUID(过渡方案)', () => {
+test('resolveSession: device fallback cf-warp-tag-id reuses one UUID when no session header is present (transitional)', () => {
   const m = proxy.createSessionManager({ strategy: 'auto', header: 'x-opencode-session', staticId: 'sid', ttlMs: 7200000 });
   const a = proxy.resolveSession(m, { 'cf-warp-tag-id': 'dc07968e-c0a8-4601-b979-f98646c67158' });
   const b = proxy.resolveSession(m, { 'cf-warp-tag-id': 'dc07968e-c0a8-4601-b979-f98646c67158' });
   assert.equal(a, b);
 });
 
-test('resolveSession: 存在会话头时设备级兜底头不参与(不把不同对话并入同一 session)', () => {
+test('resolveSession: device fallback is ignored when a session header exists (no merging conversations)', () => {
   const m = proxy.createSessionManager({ strategy: 'auto', header: 'x-opencode-session', staticId: 'sid', ttlMs: 7200000 });
   const a = proxy.resolveSession(m, { 'x-session-id': 'A', 'cf-warp-tag-id': 'T' });
   const b = proxy.resolveSession(m, { 'x-session-id': 'B', 'cf-warp-tag-id': 'T' });
   assert.notEqual(a, b);
 });
 
-test('resolveSession: 无任何可探测头时 auto 仍降级为每请求新 UUID', () => {
+test('resolveSession: auto falls back to a new UUID per request when no probe header is present', () => {
   const m = proxy.createSessionManager({ strategy: 'auto', header: 'x-opencode-session', staticId: 'sid', ttlMs: 7200000 });
   assert.notEqual(proxy.resolveSession(m, { host: 'proxy.example.com' }), proxy.resolveSession(m, { host: 'proxy.example.com' }));
 });
 
-test('filterHeaders: host 头被过滤(由 Node 按上游自动生成)', () => {
+test('filterHeaders: host is dropped (Node regenerates it from upstream)', () => {
   const out = proxy.filterHeaders({ Host: 'localhost:8787', 'content-type': 'application/json' });
   assert.deepEqual(out, { 'content-type': 'application/json' });
 });
 
-test('buildUpstreamPath: 无效 baseUrl 抛出带上下文的错误', () => {
+test('buildUpstreamPath: invalid baseUrl throws with context', () => {
   assert.throws(() => proxy.buildUpstreamPath('not a url', '/v1/chat'), /invalid baseUrl/);
 });
 
-test('buildUpstreamPath: reqPath 恰为 /v1 时前缀整段移除(固化 slice 语义)', () => {
+test('buildUpstreamPath: reqPath exactly /v1 removes the whole prefix (slice semantics locked in)', () => {
   assert.equal(proxy.buildUpstreamPath('https://api.example.com/v4', '/v1'), '/v4');
 });
 
-test('resolveSession: ttlMs=1 同毫秒内命中复用', () => {
+test('resolveSession: ttlMs=1 reuses a hit within the same millisecond', () => {
   const realNow = Date.now;
-  Date.now = () => 1700000000000; // 冻结时钟:ttlMs=1 时若两次调用跨毫秒就会误报,冻结以确定性固化该边界语义
+  Date.now = () => 1700000000000; // frozen clock: with ttlMs=1 a millisecond rollover would flake; pin the boundary
   try {
     const m = proxy.createSessionManager({ strategy: 'auto', header: 'x-opencode-session', staticId: 'sid', ttlMs: 1 });
     const v1 = proxy.resolveSession(m, { 'x-session-id': 'fast' });
@@ -170,7 +170,7 @@ test('resolveSession: ttlMs=1 同毫秒内命中复用', () => {
   }
 });
 
-// ---------- 任务 3:转发器与服务(端到端) ----------
+// ---------- Task 3: relay and server (end-to-end) ----------
 
 const http = require('node:http');
 
@@ -209,7 +209,7 @@ function req(port, opts, body) {
   });
 }
 
-test('proxyRequest: 换 Authorization、注入 session、透传 body 与路径', async (t) => {
+test('proxyRequest: swaps Authorization, injects session, relays body and path', async (t) => {
   let seen = null;
   const up = await startFakeUpstream((rq, rs) => {
     seen = { url: rq.url, auth: rq.headers.authorization, session: rq.headers['x-opencode-session'], host: rq.headers.host, body: '' };
@@ -229,7 +229,7 @@ test('proxyRequest: 换 Authorization、注入 session、透传 body 与路径',
   assert.equal(seen.body, '{"model":"glm-4.6","messages":[]}');
 });
 
-test('SSE 透传:多个 chunk 顺序完整到达', async (t) => {
+test('SSE relay: all chunks arrive in order', async (t) => {
   const up = await startFakeUpstream((rq, rs) => {
     rs.writeHead(200, { 'content-type': 'text/event-stream' });
     rs.write('data: {"a":1}\n\n');
@@ -246,7 +246,7 @@ test('SSE 透传:多个 chunk 顺序完整到达', async (t) => {
   assert.deepEqual(events, ['data: {"a":1}', 'data: {"a":2}', 'data: [DONE]']);
 });
 
-test('同一 Cursor 会话复用同一注入 UUID,新会话新 UUID', async (t) => {
+test('same Cursor session reuses the injected UUID; a new session gets a new one', async (t) => {
   const sessions = [];
   const up = await startFakeUpstream((rq, rs) => { sessions.push(rq.headers['x-opencode-session']); rs.end('ok'); });
   const p = await startProxy({ baseUrl: `http://127.0.0.1:${up.port}`, apiKey: 'k', session: VALID.session, log: { headers: false, body: false } });
@@ -259,7 +259,7 @@ test('同一 Cursor 会话复用同一注入 UUID,新会话新 UUID', async (t) 
   assert.notEqual(sessions[2], sessions[0]);
 });
 
-test('上游连接失败 → 502 + OpenAI 错误格式', async (t) => {
+test('upstream connection failure → 502 + OpenAI error format', async (t) => {
   const dead = await getDeadPort();
   const p = await startProxy({ baseUrl: `http://127.0.0.1:${dead}`, apiKey: 'k', session: VALID.session, log: { headers: false, body: false } });
   t.after(() => closeSrv(p.srv));
@@ -270,7 +270,7 @@ test('上游连接失败 → 502 + OpenAI 错误格式', async (t) => {
   assert.ok(parsed.error.message);
 });
 
-test('上游 4xx/5xx 原样透传', async (t) => {
+test('upstream 4xx/5xx relayed verbatim', async (t) => {
   const up = await startFakeUpstream((rq, rs) => { rs.writeHead(429, { 'content-type': 'application/json' }); rs.end('{"error":{"message":"rate limited","type":"rate_limit"}}'); });
   const p = await startProxy({ baseUrl: `http://127.0.0.1:${up.port}`, apiKey: 'k', session: VALID.session, log: { headers: false, body: false } });
   t.after(() => closeSrv(p.srv));
@@ -280,7 +280,7 @@ test('上游 4xx/5xx 原样透传', async (t) => {
   assert.equal(JSON.parse(res.body).error.type, 'rate_limit');
 });
 
-test('body 超过 10MB → 413,不触碰上游', async (t) => {
+test('body over 10MB → 413, upstream untouched', async (t) => {
   const dead = await getDeadPort();
   const p = await startProxy({ baseUrl: `http://127.0.0.1:${dead}`, apiKey: 'k', session: VALID.session, log: { headers: false, body: false } });
   t.after(() => closeSrv(p.srv));
@@ -288,7 +288,7 @@ test('body 超过 10MB → 413,不触碰上游', async (t) => {
   assert.equal(res.status, 413);
 });
 
-test('log.headers=true 打印脱敏请求头;log.body=true 打印 body 前 2KB', async (t) => {
+test('log.headers=true prints redacted headers; log.body=true prints the first 2KB of body', async (t) => {
   const logs = [];
   const orig = console.log;
   console.log = (...a) => logs.push(a.join(' '));
@@ -306,43 +306,43 @@ test('log.headers=true 打印脱敏请求头;log.body=true 打印 body 前 2KB',
   assert.ok(all.includes('log-1'));
   assert.ok(!all.includes('cursor-key'));
   assert.ok(all.includes('{"q":1}'));
-  assert.ok(all.includes('upstream=200')); // 规格 5.5:每请求一行含上游状态码
+  assert.ok(all.includes('upstream=200')); // spec 5.5: one line per request with the upstream status
 });
 
-// ---------- 质量审查修复轮 ----------
+// ---------- quality review fixes ----------
 
-test('loadConfig: 非法 baseUrl 抛出 invalid baseUrl(启动即拒绝)', () => {
+test('loadConfig: invalid baseUrl throws invalid baseUrl (rejected at startup)', () => {
   assert.throws(() => proxy.loadConfig(makeConfigFile({ baseUrl: 'not a url', apiKey: 'k' }), {}), /invalid baseUrl/);
 });
 
-test('loadConfig: baseUrl 协议白名单 http:/https:,其他协议抛出 invalid baseUrl', () => {
+test('loadConfig: baseUrl protocol allowlist http:/https:; others throw invalid baseUrl', () => {
   assert.throws(() => proxy.loadConfig(makeConfigFile({ baseUrl: 'ftp://x', apiKey: 'k' }), {}), /invalid baseUrl/);
 });
 
-test('loadConfig: 环境变量覆盖后的非法 baseUrl 同样抛出(两入口最终值均校验)', () => {
+test('loadConfig: invalid baseUrl from env override also throws (both entry points validated)', () => {
   assert.throws(
     () => proxy.loadConfig(makeConfigFile({ ...VALID }), { COP_BASE_URL: 'not a url' }),
     /invalid baseUrl/,
   );
 });
 
-test('loadConfig: session.header 非法(含空格)抛出错误', () => {
+test('loadConfig: invalid session.header (contains spaces) throws', () => {
   const bad = { ...VALID, session: { ...VALID.session, header: 'bad header' } };
   assert.throws(() => proxy.loadConfig(makeConfigFile(bad), {}), /session\.header/);
 });
 
-test('loadConfig: staticId 为空白抛出错误', () => {
+test('loadConfig: blank staticId throws', () => {
   const bad = { ...VALID, session: { ...VALID.session, staticId: ' ' } };
   assert.throws(() => proxy.loadConfig(makeConfigFile(bad), {}), /staticId/);
 });
 
-test('filterHeaders: Expect: 100-continue 被过滤(避免上游等待 100 Continue 挂起)', () => {
+test('filterHeaders: Expect: 100-continue is dropped (avoids upstream hanging for 100 Continue)', () => {
   const out = proxy.filterHeaders({ Expect: '100-continue', 'content-type': 'a' });
   assert.equal(out.expect, undefined);
   assert.equal(out['content-type'], 'a');
 });
 
-test('非法 baseUrl 启动不崩,首个请求得到 502 + proxy_error JSON', async (t) => {
+test('invalid baseUrl does not crash startup; first request gets 502 + proxy_error JSON', async (t) => {
   const p = await startProxy({ baseUrl: 'not a url', apiKey: 'k', session: VALID.session, log: { headers: false, body: false } });
   t.after(() => closeSrv(p.srv));
   const res = await req(p.port, { method: 'POST', path: '/v1/chat/completions', headers: {} }, '{}');
@@ -352,7 +352,7 @@ test('非法 baseUrl 启动不崩,首个请求得到 502 + proxy_error JSON', as
   assert.ok(parsed.error.message);
 });
 
-test('baseUrl 带 query 时转发 path 不含该 query(固化 Node options.path 整段替换行为,防版本回归)', async (t) => {
+test('baseUrl with query: forwarded path has no query (pins Node options.path replacement, prevents regressions)', async (t) => {
   let seen = null;
   const up = await startFakeUpstream((rq, rs) => {
     seen = { url: rq.url };
@@ -366,9 +366,9 @@ test('baseUrl 带 query 时转发 path 不含该 query(固化 Node options.path 
   assert.ok(!seen.url.includes('SECRET'));
 });
 
-// ---------- 任务 4:热重载与清理 ----------
+// ---------- Task 4: hot reload and cleanup ----------
 
-test('applyHotConfig: 合法新配置替换,非法新配置保留旧配置并保持 session 映射', () => {
+test('applyHotConfig: valid config replaces, invalid keeps old config and session mapping', () => {
   const file = makeConfigFile(VALID);
   const hot = proxy.createHotReloader(proxy.loadConfig(file, {}));
   proxy.resolveSession(hot.sessionMgr, { 'x-session-id': 'keep-me' });
@@ -386,46 +386,48 @@ test('applyHotConfig: 合法新配置替换,非法新配置保留旧配置并保
   assert.equal(hot.sessionMgr.cfg.ttlMs, VALID.session.ttlMs);
 });
 
-test('cleanupSessionMap: 仅清理过期条目并返回数量', () => {
+test('cleanupSessionMap: only removes expired entries and returns the count', () => {
   const m = proxy.createSessionManager({ strategy: 'auto', header: 'h', staticId: 'sid', ttlMs: 1000 });
   proxy.resolveSession(m, { 'x-session-id': 'fresh' });
   proxy.resolveSession(m, { 'x-session-id': 'old' });
-  m.entries.get('old').createdAt -= 1000; // 恰为 ttlMs:now-createdAt >= ttlMs,删除(边界语义固化)
+  m.entries.get('old').createdAt -= 1000; // exactly ttlMs: now-createdAt >= ttlMs, remove (boundary pinned)
   const removed = proxy.cleanupSessionMap(m);
   assert.equal(removed, 1);
   assert.ok(m.entries.has('fresh'));
   assert.ok(!m.entries.has('old'));
 });
 
-test('cleanupSessionMap: 未达 ttlMs 的条目保留(< 边界不清理)', () => {
+test('cleanupSessionMap: entries below ttlMs are kept (< boundary not cleaned)', () => {
   const m = proxy.createSessionManager({ strategy: 'auto', header: 'h', staticId: 'sid', ttlMs: 1000 });
   proxy.resolveSession(m, { 'x-session-id': 'keep' });
-  m.entries.get('keep').createdAt -= 1000 - 100; // now-createdAt < ttlMs:保留
+  m.entries.get('keep').createdAt -= 1000 - 100; // now-createdAt < ttlMs: keep
   const removed = proxy.cleanupSessionMap(m);
   assert.equal(removed, 0);
   assert.ok(m.entries.has('keep'));
 });
 
-// ---------- 最终审查修复轮 ----------
+// ---------- final review fixes ----------
 
-test('客户端断连 → 中止上游请求', async (t) => {
+test('client disconnect → abort the upstream request', async (t) => {
   let upstreamAborted = false;
-  // 假上游:SSE 流写完首个事件后保持打开(不 end)。
-  // 判定"上游被中止"的直接信号:rs 在 writableFinished === false 时触发 'close',
-  // 即响应未写完连接就被终止;正常完成时 writableFinished === true,不会误报。
+  // Fake upstream: SSE stream stays open after the first event (never ends).
+  // Direct signal of "upstream aborted": rs emits 'close' while writableFinished === false,
+  // i.e. the connection was terminated before the response was complete. Normal completion
+  // has writableFinished === true, so there is no false positive.
   const up = await startFakeUpstream((rq, rs) => {
     rs.writeHead(200, { 'content-type': 'text/event-stream' });
     rs.write('data: {"a":1}\n\n');
     rs.on('close', () => { if (!rs.writableFinished) upstreamAborted = true; });
   });
   const p = await startProxy({ baseUrl: `http://127.0.0.1:${up.port}/v4`, apiKey: 'k', session: VALID.session, log: { headers: false, body: false } });
-  // 上游响应故意不 end,残留连接需先强制断开,否则 close() 会等待连接结束而挂起
+  // The upstream response deliberately never ends; force leftover connections closed first,
+  // otherwise close() hangs waiting for them
   t.after(() => {
     p.srv.closeAllConnections();
     up.srv.closeAllConnections();
     return Promise.all([closeSrv(p.srv), closeSrv(up.srv)]);
   });
-  // 客户端发起请求,收到第一个数据块后立即断连(等价 Cursor 中按 Esc 停止生成)
+  // Client disconnects immediately after the first chunk (equivalent to Esc in Cursor)
   await new Promise((resolve) => {
     const r = http.request({ host: '127.0.0.1', port: p.port, method: 'POST', path: '/v1/chat/completions', headers: { 'x-session-id': 'abort-1' } }, (res) => {
       res.once('data', () => { r.destroy(); resolve(); });
@@ -434,14 +436,14 @@ test('客户端断连 → 中止上游请求', async (t) => {
     r.on('error', () => resolve());
     r.end('{}');
   });
-  // 轮询等待代理把断连传播到上游(本地 loopback 通常几十毫秒内)
+  // Poll until the proxy propagates the disconnect upstream (usually tens of ms on loopback)
   for (let i = 0; i < 50 && !upstreamAborted; i++) await new Promise((r) => setTimeout(r, 20));
   assert.equal(upstreamAborted, true, 'upstream request should be aborted after client disconnect');
 });
 
-// ---------- 公网隧道 + 鉴权:任务 1 配置加载器 ----------
+// ---------- public tunnel + auth: Task 1 config loader ----------
 
-test('loadConfig: auth/tunnel 缺省时均为关闭状态(向后兼容)', () => {
+test('loadConfig: auth/tunnel default to disabled (backward compatible)', () => {
   const cfg = proxy.loadConfig(makeConfigFile(VALID), {});
   assert.equal(cfg.auth.enabled, false);
   assert.equal(cfg.auth.header, 'authorization');
@@ -454,7 +456,7 @@ test('loadConfig: auth/tunnel 缺省时均为关闭状态(向后兼容)', () => 
   assert.equal(cfg.log.tunnel, false);
 });
 
-test('loadConfig: auth/tunnel 字段被解析', () => {
+test('loadConfig: auth/tunnel fields are parsed', () => {
   const cfg = proxy.loadConfig(makeConfigFile({
     ...VALID,
     auth: { enabled: true, header: 'x-api-token' },
@@ -484,43 +486,43 @@ test('loadConfig: COP_AUTH_TOKEN provides the access token from env', () => {
   assert.equal(cfg.auth.token, 'from-env');
 });
 
-test('loadConfig: COP_AUTH_TOKEN 可使 enabled 通过校验(空文件令牌+环境变量)', () => {
+test('loadConfig: COP_AUTH_TOKEN makes enabled pass validation (empty file token + env var)', () => {
   const cfg = proxy.loadConfig(makeConfigFile({ ...VALID, auth: { enabled: true } }), { COP_AUTH_TOKEN: 'env-token' });
   assert.equal(cfg.auth.token, 'env-token');
 });
 
-test('loadConfig: 非法 auth.header(含空格)抛出错误', () => {
+test('loadConfig: invalid auth.header (contains spaces) throws', () => {
   assert.throws(
     () => proxy.loadConfig(makeConfigFile({ ...VALID, auth: { header: 'bad header' } }), {}),
     /auth\.header/,
   );
 });
 
-test('loadConfig: tunnel.enabled=true 且 name 为空抛出错误', () => {
+test('loadConfig: tunnel.enabled=true with empty name throws', () => {
   assert.throws(
     () => proxy.loadConfig(makeConfigFile({ ...VALID, tunnel: { enabled: true, name: ' ' } }), {}),
     /tunnel\.name/,
   );
 });
 
-test('loadConfig: tunnel.restartDelayMs 非正整数退回默认 5000', () => {
+test('loadConfig: non-positive tunnel.restartDelayMs falls back to 5000', () => {
   const zero = proxy.loadConfig(makeConfigFile({ ...VALID, tunnel: { restartDelayMs: 0 } }), {});
   assert.equal(zero.tunnel.restartDelayMs, 5000);
   const neg = proxy.loadConfig(makeConfigFile({ ...VALID, tunnel: { restartDelayMs: -1 } }), {});
   assert.equal(neg.tunnel.restartDelayMs, 5000);
 });
 
-test('loadConfig: tunnel.binary 空串退回默认 cloudflared', () => {
+test('loadConfig: empty tunnel.binary falls back to cloudflared', () => {
   const cfg = proxy.loadConfig(makeConfigFile({ ...VALID, tunnel: { binary: '' } }), {});
   assert.equal(cfg.tunnel.binary, 'cloudflared');
 });
 
-test('loadConfig: auth.header 空串视为未设置,退回默认 authorization', () => {
+test('loadConfig: empty auth.header means unset, falls back to authorization', () => {
   const cfg = proxy.loadConfig(makeConfigFile({ ...VALID, auth: { header: '' } }), {});
   assert.equal(cfg.auth.header, 'authorization');
 });
 
-test('loadConfig: auth.header 与 session.header 相同时抛出错误', () => {
+test('loadConfig: auth.header equal to session.header throws', () => {
   assert.throws(
     () => proxy.loadConfig(makeConfigFile({
       ...VALID,
@@ -530,7 +532,7 @@ test('loadConfig: auth.header 与 session.header 相同时抛出错误', () => {
   );
 });
 
-test('loadConfig: 即使鉴权关闭,session.header 也不能与 auth.header 相同', () => {
+test('loadConfig: session.header cannot equal auth.header even with auth disabled', () => {
   assert.throws(
     () => proxy.loadConfig(makeConfigFile({
       ...VALID,
@@ -540,7 +542,7 @@ test('loadConfig: 即使鉴权关闭,session.header 也不能与 auth.header 相
   );
 });
 
-test('loadConfig: auth.header 与 session.header 仅大小写不同也视为冲突', () => {
+test('loadConfig: auth.header and session.header differing only by case still conflict', () => {
   assert.throws(
     () => proxy.loadConfig(makeConfigFile({
       ...VALID,
@@ -551,43 +553,43 @@ test('loadConfig: auth.header 与 session.header 仅大小写不同也视为冲�
   );
 });
 
-// ---------- 任务 2:鉴权纯函数 ----------
+// ---------- Task 2: auth pure functions ----------
 
-test('checkAuth: enabled=false 或配置缺失时一律通过', () => {
+test('checkAuth: passes when enabled=false or config missing', () => {
   assert.equal(proxy.checkAuth({ enabled: false }, {}), true);
   assert.equal(proxy.checkAuth(undefined, {}), true);
   assert.equal(proxy.checkAuth({ enabled: false, header: 'authorization', token: 'x' }, {}), true);
 });
 
-test('checkAuth: 缺失/空/无 Bearer 前缀/令牌错误 均拒绝', () => {
+test('checkAuth: rejects missing/empty/no Bearer prefix/wrong token', () => {
   const cfg = { enabled: true, header: 'authorization', token: 'secret' };
   assert.equal(proxy.checkAuth(cfg, {}), false);
   assert.equal(proxy.checkAuth(cfg, { authorization: '' }), false);
-  assert.equal(proxy.checkAuth(cfg, { authorization: 'secret' }), false);   // 缺 Bearer 前缀
-  assert.equal(proxy.checkAuth(cfg, { authorization: 'Bearer ' }), false);  // 前缀后为空
+  assert.equal(proxy.checkAuth(cfg, { authorization: 'secret' }), false);   // missing Bearer prefix
+  assert.equal(proxy.checkAuth(cfg, { authorization: 'Bearer ' }), false);  // empty after prefix
   assert.equal(proxy.checkAuth(cfg, { authorization: 'Bearer wrong' }), false);
 });
 
-test('checkAuth: 正确令牌通过,Bearer 前缀大小写不敏感', () => {
+test('checkAuth: correct token passes, Bearer prefix case-insensitive', () => {
   const cfg = { enabled: true, header: 'authorization', token: 'secret' };
   assert.equal(proxy.checkAuth(cfg, { authorization: 'Bearer secret' }), true);
   assert.equal(proxy.checkAuth(cfg, { authorization: 'bearer secret' }), true);
   assert.equal(proxy.checkAuth(cfg, { authorization: 'BEARER secret' }), true);
 });
 
-test('checkAuth: 自定义 header 名生效,其他头不认', () => {
+test('checkAuth: custom header name works, other headers ignored', () => {
   const cfg = { enabled: true, header: 'x-api-token', token: 'secret' };
   assert.equal(proxy.checkAuth(cfg, { 'x-api-token': 'Bearer secret' }), true);
   assert.equal(proxy.checkAuth(cfg, { authorization: 'Bearer secret' }), false);
 });
 
-test('checkAuth: 不同长度令牌拒绝且不抛异常(sha256 归一化路径)', () => {
+test('checkAuth: tokens of different lengths rejected without throwing (sha256 normalization path)', () => {
   const cfg = { enabled: true, header: 'authorization', token: 'secret' };
   assert.equal(proxy.checkAuth(cfg, { authorization: 'Bearer a-much-longer-token-value' }), false);
   assert.equal(proxy.checkAuth(cfg, { authorization: 'Bearer x' }), false);
 });
 
-test('checkAuth: token 非字符串或缺失时短路拒绝(防 String(undefined) 绕过)', () => {
+test('checkAuth: short-circuits rejection for non-string/missing token (prevents String(undefined) bypass)', () => {
   assert.equal(proxy.checkAuth({ enabled: true, header: 'authorization' }, { authorization: 'Bearer undefined' }), false);
   assert.equal(proxy.checkAuth({ enabled: true, header: 'authorization', token: 123 }, { authorization: 'Bearer 123' }), false);
   assert.equal(proxy.checkAuth({ enabled: true, header: 'authorization', token: '' }, { authorization: 'Bearer ' }), false);
@@ -600,19 +602,19 @@ test('loadConfig: blank PROXY_AUTH_TOKEN throws when auth is enabled', () => {
   );
 });
 
-test('checkAuth: 未配置 header 时默认回落 authorization', () => {
+test('checkAuth: falls back to authorization when no header is configured', () => {
   assert.equal(proxy.checkAuth({ enabled: true, token: 'secret' }, { authorization: 'Bearer secret' }), true);
 });
 
-test('checkAuth: 头值前后空白被 trim 后仍可匹配', () => {
+test('checkAuth: trims surrounding whitespace on the header value', () => {
   const cfg = { enabled: true, header: 'authorization', token: 'secret' };
   assert.equal(proxy.checkAuth(cfg, { authorization: '  Bearer secret ' }), true);
   assert.equal(proxy.checkAuth(cfg, { authorization: 'Bearer   secret' }), true);
 });
 
-// ---------- 任务 3:鉴权端到端 ----------
+// ---------- Task 3: auth end-to-end ----------
 
-test('鉴权通过 → 请求透传上游,访问令牌被替换为上游 apiKey', async (t) => {
+test('auth passes: request relayed, access token replaced with upstream apiKey', async (t) => {
   let seenAuth = null;
   const up = await startFakeUpstream((rq, rs) => { seenAuth = rq.headers.authorization; rs.end('{"ok":true}'); });
   const p = await startProxy({
@@ -623,10 +625,10 @@ test('鉴权通过 → 请求透传上游,访问令牌被替换为上游 apiKey'
   t.after(() => closeSrv(up.srv));
   const res = await req(p.port, { method: 'POST', path: '/v1/chat/completions', headers: { authorization: 'Bearer access-token' } }, '{}');
   assert.equal(res.status, 200);
-  assert.equal(seenAuth, 'Bearer up-key'); // 令牌与上游 key 隔离:替换为真正的上游 key
+  assert.equal(seenAuth, 'Bearer up-key'); // token isolation: replaced with the real upstream key
 });
 
-test('鉴权失败 → 401 且上游收到 0 个请求', async (t) => {
+test('auth fails: 401 and upstream receives 0 requests', async (t) => {
   let upstreamHits = 0;
   const up = await startFakeUpstream((rq, rs) => { upstreamHits++; rs.end('ok'); });
   const p = await startProxy({
@@ -645,7 +647,7 @@ test('鉴权失败 → 401 且上游收到 0 个请求', async (t) => {
   assert.equal(upstreamHits, 0);
 });
 
-test('鉴权失败 → 无 Authorization 头同样 401', async (t) => {
+test('auth fails: no Authorization header also returns 401', async (t) => {
   const up = await startFakeUpstream((rq, rs) => rs.end('ok'));
   const p = await startProxy({
     baseUrl: `http://127.0.0.1:${up.port}`, apiKey: 'k', session: VALID.session,
@@ -657,7 +659,7 @@ test('鉴权失败 → 无 Authorization 头同样 401', async (t) => {
   assert.equal(res.status, 401);
 });
 
-test('鉴权关闭时无令牌亦可透传(向后兼容)', async (t) => {
+test('auth disabled: no token still relays (backward compatible)', async (t) => {
   const up = await startFakeUpstream((rq, rs) => rs.end('ok'));
   const p = await startProxy({ baseUrl: `http://127.0.0.1:${up.port}`, apiKey: 'k', session: VALID.session, log: { headers: false, body: false } });
   t.after(() => closeSrv(p.srv));
@@ -667,7 +669,7 @@ test('鉴权关闭时无令牌亦可透传(向后兼容)', async (t) => {
   assert.equal(res.body, 'ok');
 });
 
-test('鉴权失败时不回显收到的令牌', async (t) => {
+test('auth failure: received token is never echoed', async (t) => {
   const logs = [];
   const origWarn = console.warn;
   console.warn = (...a) => logs.push(a.join(' '));
@@ -688,9 +690,9 @@ test('鉴权失败时不回显收到的令牌', async (t) => {
   assert.ok(!all.includes('super-secret-guess'));
 });
 
-// ---------- 审查必修轮:令牌隔离与鉴权短路回归 ----------
+// ---------- mandatory review round: token isolation and auth short-circuit regressions ----------
 
-test('鉴权失败在 body 缓冲之前返回 401(未读完 body 即响应)', { timeout: 5000 }, async (t) => {
+test('auth failure returns 401 before body buffering (responds without reading the whole body)', { timeout: 5000 }, async (t) => {
   const dead = await getDeadPort();
   const p = await startProxy({
     baseUrl: `http://127.0.0.1:${dead}`, apiKey: 'k', session: VALID.session,
@@ -705,12 +707,12 @@ test('鉴权失败在 body 缓冲之前返回 401(未读完 body 即响应)', { 
       res.on('end', () => { r.destroy(); resolve(); });
     });
     r.on('error', () => resolve());
-    r.write('x'.repeat(1000)); // 只写 1KB,远少于 content-length=1000000
-    // 故意不调用 r.end():若服务端等到 body 读完才响应,本测试会超时失败
+    r.write('x'.repeat(1000)); // write 1KB only, far below content-length=1000000
+    // deliberately never call r.end(): if the server waited for the full body, this test would time out
   });
 });
 
-test('自定义鉴权头时访问令牌不泄露给上游(令牌与上游 key 隔离)', async (t) => {
+test('custom auth header: access token not leaked upstream (token and upstream key isolated)', async (t) => {
   let seen = null;
   const up = await startFakeUpstream((rq, rs) => { seen = { x: rq.headers['x-api-token'], a: rq.headers.authorization }; rs.end('ok'); });
   const p = await startProxy({
@@ -722,10 +724,10 @@ test('自定义鉴权头时访问令牌不泄露给上游(令牌与上游 key �
   const res = await req(p.port, { method: 'POST', path: '/v1/chat/completions', headers: { 'x-api-token': 'Bearer access-token' } }, '{}');
   assert.equal(res.status, 200);
   assert.equal(seen.a, 'Bearer up-key');
-  assert.equal(seen.x, undefined); // 访问令牌不得转发给上游
+  assert.equal(seen.x, undefined); // access token must not be forwarded upstream
 });
 
-test('自定义鉴权头时日志不泄露访问令牌', async (t) => {
+test('custom auth header: logs do not leak the access token', async (t) => {
   const logs = [];
   const orig = console.log;
   console.log = (...a) => logs.push(a.join(' '));
@@ -744,9 +746,9 @@ test('自定义鉴权头时日志不泄露访问令牌', async (t) => {
   assert.ok(!logs.join('\n').includes('access-token'));
 });
 
-// ---------- 从 cloudflared config.yml 推导 Cursor 的公网 Base URL ----------
+// ---------- derive Cursor's public Base URL from cloudflared config.yml ----------
 
-test('parseTunnelHostnames: 解析 ingress 的 hostname/service,catch-all 项被忽略', () => {
+test('parseTunnelHostnames: parses ingress hostname/service, catch-all ignored', () => {
   const entries = proxy.parseTunnelHostnames([
     'tunnel: b0477f95-b418-431d-91df-cd8c863629fa',
     'credentials-file: C:\\Users\\u\\.cloudflared\\b0477f95.json',
@@ -759,11 +761,11 @@ test('parseTunnelHostnames: 解析 ingress 的 hostname/service,catch-all 项被
   assert.deepEqual(entries, [{ hostname: 'proxy.example.com', service: 'http://127.0.0.1:8787' }]);
 });
 
-test('parseTunnelHostnames: 引号与行内注释被剥离', () => {
+test('parseTunnelHostnames: quotes and inline comments are stripped', () => {
   const entries = proxy.parseTunnelHostnames([
     'ingress:',
-    "  - hostname: 'proxy.example.com'   # 主入口",
-    '    service: http://127.0.0.1:8787 # 本地代理',
+    "  - hostname: 'proxy.example.com'   # main entry",
+    '    service: http://127.0.0.1:8787 # local proxy',
     '  - hostname: "alt.example.com"',
     '    service: http://127.0.0.1:9999',
   ].join('\n'));
@@ -773,7 +775,7 @@ test('parseTunnelHostnames: 引号与行内注释被剥离', () => {
   ]);
 });
 
-test('parseTunnelHostnames: ingress 块返回顶层后不再摄取(缩进判定)', () => {
+test('parseTunnelHostnames: stops ingesting after ingress block returns to top level (indentation check)', () => {
   const entries = proxy.parseTunnelHostnames([
     'ingress:',
     '  - hostname: proxy.example.com',
@@ -786,25 +788,25 @@ test('parseTunnelHostnames: ingress 块返回顶层后不再摄取(缩进判定)
   assert.deepEqual(entries, [{ hostname: 'proxy.example.com', service: 'http://127.0.0.1:8787' }]);
 });
 
-test('parseTunnelHostnames: 注释行与空行被跳过', () => {
+test('parseTunnelHostnames: comment and blank lines are skipped', () => {
   const entries = proxy.parseTunnelHostnames([
-    '# 说明',
+    '# note',
     'ingress:',
     '',
-    '  # 入口',
+    '  # entry',
     '  - hostname: proxy.example.com',
     '    service: http://127.0.0.1:8787',
   ].join('\n'));
   assert.deepEqual(entries, [{ hostname: 'proxy.example.com', service: 'http://127.0.0.1:8787' }]);
 });
 
-test('parseTunnelHostnames: 无 ingress / 无 hostname 时返回空数组', () => {
+test('parseTunnelHostnames: no ingress / no hostname returns an empty array', () => {
   assert.deepEqual(proxy.parseTunnelHostnames('tunnel: x\n'), []);
   assert.deepEqual(proxy.parseTunnelHostnames('ingress:\n  - service: http_status:404\n'), []);
   assert.deepEqual(proxy.parseTunnelHostnames(''), []);
 });
 
-test('pickPublicHost: 优先选 service 端口与本代理 port 一致的那条', () => {
+test('pickPublicHost: prefers the entry whose service port matches this proxy', () => {
   const entries = [
     { hostname: 'other.example.com', service: 'http://127.0.0.1:9999' },
     { hostname: 'proxy.example.com', service: 'http://127.0.0.1:8787' },
@@ -812,7 +814,7 @@ test('pickPublicHost: 优先选 service 端口与本代理 port 一致的那条'
   assert.equal(proxy.pickPublicHost(entries, 8787), 'proxy.example.com');
 });
 
-test('pickPublicHost: 无端口匹配时回退首个 hostname;空列表返回 null', () => {
+test('pickPublicHost: falls back to the first hostname; empty list returns null', () => {
   const entries = [
     { hostname: 'first.example.com', service: 'http://127.0.0.1:9999' },
     { hostname: 'second.example.com', service: 'http://127.0.0.1:8888' },
@@ -821,7 +823,7 @@ test('pickPublicHost: 无端口匹配时回退首个 hostname;空列表返回 nu
   assert.equal(proxy.pickPublicHost([], 8787), null);
 });
 
-test('derivePublicBaseUrl: 从 config.yml 推导 https://host/v1', () => {
+test('derivePublicBaseUrl: derives https://host/v1 from config.yml', () => {
   const r = proxy.derivePublicBaseUrl({ configFile: 'C:/cf/config.yml' }, 8787,
     () => 'ingress:\n  - hostname: proxy.example.com\n    service: http://127.0.0.1:8787\n  - service: http_status:404\n');
   assert.equal(r.url, 'https://proxy.example.com/v1');
@@ -829,20 +831,20 @@ test('derivePublicBaseUrl: 从 config.yml 推导 https://host/v1', () => {
   assert.equal(r.error, null);
 });
 
-test('derivePublicBaseUrl: 未配置 configFile 时返回 error 而非抛异常', () => {
+test('derivePublicBaseUrl: no configFile returns error rather than throwing', () => {
   const r = proxy.derivePublicBaseUrl({ configFile: '  ' }, 8787, () => { throw new Error('should not read'); });
   assert.equal(r.url, null);
   assert.ok(r.error);
 });
 
-test('derivePublicBaseUrl: 读文件失败返回 error 而非抛异常(启动不中断)', () => {
+test('derivePublicBaseUrl: read failure returns error rather than throwing (startup uninterrupted)', () => {
   const r = proxy.derivePublicBaseUrl({ configFile: 'C:/nope.yml' }, 8787,
     () => { const e = new Error('ENOENT: no such file'); e.code = 'ENOENT'; throw e; });
   assert.equal(r.url, null);
   assert.ok(r.error.includes('ENOENT'));
 });
 
-test('derivePublicBaseUrl: config.yml 无 hostname 时返回 error', () => {
+test('derivePublicBaseUrl: no hostname in config.yml returns error', () => {
   const r = proxy.derivePublicBaseUrl({ configFile: 'C:/cf/config.yml' }, 8787,
     () => 'ingress:\n  - service: http_status:404\n');
   assert.equal(r.url, null);
@@ -861,7 +863,7 @@ test('formatCursorSetup: prints public Base URL and a redacted token hint', () =
   assert.ok(!lines.join('\n').includes('cop-abc123')); // no secret value ever printed
 });
 
-test('formatCursorSetup: 只打印访问令牌,绝不回显上游 apiKey', () => {
+test('formatCursorSetup: prints only the access token hint, never the upstream apiKey', () => {
   const lines = proxy.formatCursorSetup(
     { apiKey: 'sk-UPSTREAM-SECRET', auth: { enabled: true, header: 'authorization', token: 'cop-abc123' }, tunnel: { configFile: 'C:/cf/config.yml' } },
     { url: 'https://proxy.example.com/v1', hostname: 'proxy.example.com', error: null },
@@ -869,7 +871,7 @@ test('formatCursorSetup: 只打印访问令牌,绝不回显上游 apiKey', () =>
   assert.ok(!lines.join('\n').includes('sk-UPSTREAM-SECRET'));
 });
 
-test('formatCursorSetup: 鉴权关闭时提示填任意值,不提示空令牌', () => {
+test('formatCursorSetup: auth disabled prints "any value" hint, not an empty token', () => {
   const lines = proxy.formatCursorSetup(
     { auth: { enabled: false, header: 'authorization', token: '' }, tunnel: { configFile: 'C:/cf/config.yml' } },
     { url: 'https://proxy.example.com/v1', hostname: 'proxy.example.com', error: null },
@@ -892,46 +894,47 @@ test('formatCursorSetup: address failure still prints redacted token hint', () =
   assert.ok(!lines.join('\n').includes('cop-abc123'));
 });
 
-// ---------- 任务 4:隧道参数构造 ----------
+// ---------- Task 4: tunnel argument assembly ----------
 
-test('buildTunnelArgs: 指定 configFile 时含 --config', () => {
+test('buildTunnelArgs: includes --config when configFile is set', () => {
   assert.deepEqual(
     proxy.buildTunnelArgs({ binary: 'cloudflared', name: 'cursor-proxy', configFile: 'C:/cf/config.yml', restartDelayMs: 5000 }),
     ['tunnel', '--config', 'C:/cf/config.yml', 'run', 'cursor-proxy'],
   );
 });
 
-test('buildTunnelArgs: 未指定 configFile 时不含 --config', () => {
+test('buildTunnelArgs: no --config when configFile is unset', () => {
   assert.deepEqual(
     proxy.buildTunnelArgs({ binary: 'cloudflared', name: 'cursor-proxy', configFile: '', restartDelayMs: 5000 }),
     ['tunnel', 'run', 'cursor-proxy'],
   );
 });
 
-test('buildTunnelArgs: configFile 为纯空白串时不加 --config', () => {
+test('buildTunnelArgs: whitespace-only configFile is treated as unset', () => {
   assert.deepEqual(
     proxy.buildTunnelArgs({ binary: 'cloudflared', name: 't', configFile: '   ', restartDelayMs: 5000 }),
     ['tunnel', 'run', 't'],
   );
 });
 
-// ---------- reasoning_content 回放(A)与降级(B) ----------
-// 背景:DeepSeek thinking mode 下请求带 tools 时,历史 assistant 必须回传 reasoning_content,否则上游 400。
-// Cursor 走 OpenAI 标准协议不保留该字段,故需要代理补(A)或降级(B)。
+// ---------- reasoning_content replay (A) and fallback (B) ----------
+// Background: in DeepSeek thinking mode with tools, historical assistant messages must send
+// reasoning_content back or the upstream answers 400. Cursor does not preserve that field, so the proxy
+// either fills it back (A) or falls back (B).
 
 const RCFG = { replay: true, fallbackDisabled: true, cacheTtlMs: 7200000, maxEntries: 100 };
 
-test('默认配置:A(replay)关闭、B(fallbackDisabled)开启', () => {
+test('defaults: A (replay) off, B (fallbackDisabled) on', () => {
   const cfg = proxy.loadConfig(makeConfigFile({ baseUrl: 'https://api.example.com/v4', apiKey: 'k' }), {});
-  assert.equal(cfg.reasoning.replay, false);          // A 有副作用(上游会把回填的 reasoning 拼进上下文,客户端表现为跳回进度),默认关
-  assert.equal(cfg.reasoning.fallbackDisabled, true); // B 仅是 400 救援,不改写历史,默认开
-  // 直接构造 cfg(不经 loadConfig)时的兜底也必须与之一致
+  assert.equal(cfg.reasoning.replay, false);          // A has a side effect (upstream concatenates filled reasoning into context, client jumps back), so off
+  assert.equal(cfg.reasoning.fallbackDisabled, true); // B is a 400 rescue only, never rewrites history, so on
+  // The fallback for cfg built directly (without loadConfig) must match
   const hot = proxy.createHotReloader({ session: { strategy: 'auto', header: 'h', staticId: 's', ttlMs: 1000 } });
   assert.equal(hot.config.reasoning.replay, false);
   assert.equal(hot.config.reasoning.fallbackDisabled, true);
 });
 
-test('proxyRequest(A 关闭):即使上游返回 reasoning_content 也不回填(纯透传)', async (t) => {
+test('proxyRequest (A off): no replay even when upstream returns reasoning_content (plain relay)', async (t) => {
   const rcSeen = [];
   const up = await startFakeUpstream((rq, rs) => {
     let b = '';
@@ -945,7 +948,7 @@ test('proxyRequest(A 关闭):即使上游返回 reasoning_content 也不回填(�
   });
   const px = await startProxy({
     baseUrl: `http://127.0.0.1:${up.port}`, apiKey: 'k', session: VALID.session, log: { headers: false, body: false },
-    reasoning: { ...RCFG, replay: false }, // 只关 A
+    reasoning: { ...RCFG, replay: false }, // only A off
   });
   t.after(() => closeSrv(px.srv));
   t.after(() => closeSrv(up.srv));
@@ -957,20 +960,20 @@ test('proxyRequest(A 关闭):即使上游返回 reasoning_content 也不回填(�
       { role: 'assistant', content: 'done', tool_calls: [{ type: 'function', function: { name: 'read_file', arguments: '{"path":"a"}' } }] },
       { role: 'tool', tool_call_id: 't1', content: 'file body' },
     ], tools: [{ type: 'function', function: { name: 'read_file' } }] }));
-  assert.deepEqual(rcSeen[1], [null]); // 第 2 轮上游收到的 assistant 仍无 reasoning_content
+  assert.deepEqual(rcSeen[1], [null]); // the upstream still sees no reasoning_content in round 2
 });
 
-test('messageFingerprint: 容忍 tool_call id 与首尾空白,区分不同内容,空消息返回 null', () => {
+test('messageFingerprint: ignores tool_call ids and whitespace, distinguishes content, empty message → null', () => {
   const a = { role: 'assistant', content: 'hi', tool_calls: [{ id: 'call_1', type: 'function', function: { name: 'read_file', arguments: '{"path":"a"}' } }] };
   const b = { role: 'assistant', content: '  hi  ', tool_calls: [{ id: 'other-id', type: 'function', function: { name: 'read_file', arguments: '{"path":"a"}' } }] };
   const c = { role: 'assistant', content: 'different', tool_calls: [] };
-  assert.equal(proxy.messageFingerprint(a), proxy.messageFingerprint(b)); // id/空白不影响
+  assert.equal(proxy.messageFingerprint(a), proxy.messageFingerprint(b)); // id/whitespace irrelevant
   assert.notEqual(proxy.messageFingerprint(a), proxy.messageFingerprint(c));
-  assert.equal(proxy.messageFingerprint({ role: 'assistant', content: '' }), null); // 空消息无法关联
+  assert.equal(proxy.messageFingerprint({ role: 'assistant', content: '' }), null); // empty message cannot be correlated
   assert.equal(proxy.messageFingerprint({ role: 'user', content: 'x' }), null);
 });
 
-test('extractAssistantFromSse: 累积 reasoning_content 并重组分片 tool_calls', () => {
+test('extractAssistantFromSse: accumulates reasoning_content and reassembles fragmented tool_calls', () => {
   const sse = [
     'data: {"choices":[{"delta":{"reasoning_content":"think "}}]}',
     'data: {"choices":[{"delta":{"reasoning_content":"more"}}]}',
@@ -985,18 +988,18 @@ test('extractAssistantFromSse: 累积 reasoning_content 并重组分片 tool_cal
   assert.equal(proxy.extractAssistantFromSse('data: [DONE]\n'), null);
 });
 
-test('extractAssistantFromJson: 取 choices[0].message;非 JSON 返回 null', () => {
+test('extractAssistantFromJson: takes choices[0].message; non-JSON returns null', () => {
   const msg = proxy.extractAssistantFromJson('{"choices":[{"message":{"role":"assistant","content":"x","reasoning_content":"rc"}}]}');
   assert.equal(msg.reasoning_content, 'rc');
   assert.equal(proxy.extractAssistantFromJson('not json'), null);
 });
 
-test('replayReasoning: 回填已缓存项;无 tools 或无非 JSON 时原样返回', () => {
+test('replayReasoning: fills cached items; no tools or non-JSON returns unchanged', () => {
   const cache = proxy.createReasoningCache();
   const upstreamMsg = { role: 'assistant', content: 'done', reasoning_content: 'RC-TEXT', tool_calls: [{ type: 'function', function: { name: 'grep', arguments: '{"p":"x"}' } }] };
   assert.equal(proxy.rememberReasoning(cache, upstreamMsg, RCFG), true);
 
-  const clientMsg = { role: 'assistant', content: 'done', tool_calls: [{ type: 'function', function: { name: 'grep', arguments: '{"p":"x"}' } }] }; // 无 rc,模拟 Cursor
+  const clientMsg = { role: 'assistant', content: 'done', tool_calls: [{ type: 'function', function: { name: 'grep', arguments: '{"p":"x"}' } }] }; // no rc, simulates Cursor
   const reqWithTools = Buffer.from(JSON.stringify({ messages: [clientMsg], tools: [{ type: 'function', function: { name: 'grep' } }] }));
   const r = proxy.replayReasoning(reqWithTools, cache, RCFG);
   assert.equal(r.filled, 1);
@@ -1004,13 +1007,13 @@ test('replayReasoning: 回填已缓存项;无 tools 或无非 JSON 时原样返�
 
   const noTools = proxy.replayReasoning(Buffer.from(JSON.stringify({ messages: [clientMsg] })), cache, RCFG);
   assert.equal(noTools.filled, 0);
-  assert.equal(noTools.body.toString('utf8'), JSON.stringify({ messages: [clientMsg] })); // 原样
+  assert.equal(noTools.body.toString('utf8'), JSON.stringify({ messages: [clientMsg] })); // unchanged
 
   const notJson = Buffer.from('not json');
-  assert.equal(proxy.replayReasoning(notJson, cache, RCFG).body, notJson); // 原样透传
+  assert.equal(proxy.replayReasoning(notJson, cache, RCFG).body, notJson); // plain relay
 });
 
-test('replayReasoning: 未命中缓存时计入 missing(供告警观测)', () => {
+test('replayReasoning: cache miss counted in missing (for warning observability)', () => {
   const cache = proxy.createReasoningCache();
   const body = Buffer.from(JSON.stringify({ messages: [{ role: 'assistant', content: 'x', tool_calls: [{ type: 'function', function: { name: 'f', arguments: '{}' } }] }], tools: [{ type: 'function', function: { name: 'f' } }] }));
   const r = proxy.replayReasoning(body, cache, RCFG);
@@ -1018,34 +1021,34 @@ test('replayReasoning: 未命中缓存时计入 missing(供告警观测)', () =>
   assert.equal(r.missing, 1);
 });
 
-test('recallReasoning: 超过 cacheTtlMs 后不再命中', () => {
+test('recallReasoning: no hit after cacheTtlMs', () => {
   const cache = proxy.createReasoningCache();
   const msg = { role: 'assistant', content: 'c', reasoning_content: 'rc' };
   proxy.rememberReasoning(cache, msg, RCFG);
   const fp = proxy.messageFingerprint(msg);
   assert.equal(proxy.recallReasoning(cache, fp, RCFG), 'rc');
-  cache.entries.get(fp).createdAt -= RCFG.cacheTtlMs + 1; // 使其过期
+  cache.entries.get(fp).createdAt -= RCFG.cacheTtlMs + 1; // make it expire
   assert.equal(proxy.recallReasoning(cache, fp, RCFG), null);
 });
 
-test('rememberReasoning: 超过 maxEntries 时淘汰最旧条目', () => {
+test('rememberReasoning: evicts the oldest when over maxEntries', () => {
   const cache = proxy.createReasoningCache();
   const small = { ...RCFG, maxEntries: 2 };
   for (const n of ['a', 'b', 'c']) proxy.rememberReasoning(cache, { role: 'assistant', content: n, reasoning_content: 'rc-' + n }, small);
   assert.equal(cache.entries.size, 2);
-  assert.equal(proxy.recallReasoning(cache, proxy.messageFingerprint({ role: 'assistant', content: 'a' }), small), null); // 最旧被淘汰
+  assert.equal(proxy.recallReasoning(cache, proxy.messageFingerprint({ role: 'assistant', content: 'a' }), small), null); // oldest evicted
 });
 
 test('injectThinkingDisabled / looksLikeReasoningError', () => {
   const out = proxy.injectThinkingDisabled(Buffer.from(JSON.stringify({ messages: [], tools: [] })));
   assert.deepEqual(JSON.parse(out.toString('utf8')).thinking, { type: 'disabled' });
-  assert.equal(proxy.injectThinkingDisabled(Buffer.from('not json')), null); // 不可解析 → null
+  assert.equal(proxy.injectThinkingDisabled(Buffer.from('not json')), null); // unparsable → null
   assert.equal(proxy.looksLikeReasoningError('The reasoning_content in the thinking mode must be passed back'), true);
   assert.equal(proxy.looksLikeReasoningError('{"ok":true}'), false);
   assert.equal(proxy.looksLikeReasoningError(undefined), false);
 });
 
-test('proxyRequest(B): 上游 400 提及 reasoning_content 时注入 thinking=disabled 重发一次', async (t) => {
+test('proxyRequest (B): upstream 400 mentioning reasoning_content retries once with thinking=disabled', async (t) => {
   const attempts = [];
   const up = await startFakeUpstream((rq, rs) => {
     let b = '';
@@ -1063,16 +1066,16 @@ test('proxyRequest(B): 上游 400 提及 reasoning_content 时注入 thinking=di
   t.after(() => closeSrv(up.srv));
   const res = await req(px.port, { method: 'POST', path: '/v1/chat/completions', headers: { 'content-type': 'application/json' } },
     JSON.stringify({ model: 'deepseek-v4-flash', messages: [{ role: 'user', content: 'hi' }], tools: [{ type: 'function', function: { name: 'x' } }] }));
-  assert.equal(res.status, 200);        // 客户端全程看不到 400
+  assert.equal(res.status, 200);        // client never sees the 400
   assert.equal(res.body, '{"ok":true}');
-  assert.equal(attempts.length, 2);     // 首次 + 重试
+  assert.equal(attempts.length, 2);     // first + retry
   assert.equal(attempts[0].disabled, false);
   assert.equal(attempts[1].disabled, true);
-  assert.equal(attempts[1].toolsKept, true); // 重试保留 tools
-  assert.equal(attempts[1].model, 'deepseek-v4-flash'); // 其余字段不变
+  assert.equal(attempts[1].toolsKept, true); // retry keeps tools
+  assert.equal(attempts[1].model, 'deepseek-v4-flash'); // other fields unchanged
 });
 
-test('proxyRequest(B): 与 reasoning 无关的 400 原样透传,不重试', async (t) => {
+test('proxyRequest (B): unrelated 400 relayed as-is, no retry', async (t) => {
   let hits = 0;
   const up = await startFakeUpstream((rq, rs) => {
     hits += 1;
@@ -1085,11 +1088,11 @@ test('proxyRequest(B): 与 reasoning 无关的 400 原样透传,不重试', asyn
   t.after(() => closeSrv(up.srv));
   const res = await req(px.port, { method: 'POST', path: '/v1/chat/completions', headers: { 'content-type': 'application/json' } }, '{"model":"m","messages":[]}');
   assert.equal(res.status, 400);
-  assert.equal(res.body, '{"error":{"message":"some unrelated bad request"}}'); // 原样
-  assert.equal(hits, 1); // 未重试
+  assert.equal(res.body, '{"error":{"message":"some unrelated bad request"}}'); // as-is
+  assert.equal(hits, 1); // no retry
 });
 
-test('proxyRequest(A): 缓存上游 reasoning_content 并在下轮请求回填', async (t) => {
+test('proxyRequest (A): caches upstream reasoning_content and fills it back on the next request', async (t) => {
   const rcText = 'Let me read the file first.';
   const rcSeen = [];
   const up = await startFakeUpstream((rq, rs) => {
@@ -1109,11 +1112,11 @@ test('proxyRequest(A): 缓存上游 reasoning_content 并在下轮请求回填',
   const px = await startProxy({ baseUrl: `http://127.0.0.1:${up.port}`, apiKey: 'k', session: VALID.session, log: { headers: false, body: false }, reasoning: RCFG });
   t.after(() => closeSrv(px.srv));
   t.after(() => closeSrv(up.srv));
-  // 第 1 轮:建立缓存
+  // Round 1: build the cache
   const r1 = await req(px.port, { method: 'POST', path: '/v1/chat/completions', headers: { 'content-type': 'application/json' } },
     JSON.stringify({ model: 'm', messages: [{ role: 'user', content: 'go' }], tools: [{ type: 'function', function: { name: 'read_file' } }] }));
   assert.equal(r1.status, 200);
-  // 第 2 轮:带上一轮的 assistant 消息但不含 reasoning_content(模拟 Cursor 行为)
+  // Round 2: include the previous assistant message without reasoning_content (simulates Cursor)
   const r2 = await req(px.port, { method: 'POST', path: '/v1/chat/completions', headers: { 'content-type': 'application/json' } },
     JSON.stringify({ model: 'm', messages: [
       { role: 'user', content: 'go' },
@@ -1121,10 +1124,10 @@ test('proxyRequest(A): 缓存上游 reasoning_content 并在下轮请求回填',
       { role: 'tool', tool_call_id: 't1', content: 'file body' },
     ], tools: [{ type: 'function', function: { name: 'read_file' } }] }));
   assert.equal(r2.status, 200);
-  assert.deepEqual(rcSeen[1], [rcText]); // 代理已把 reasoning_content 补回
+  assert.deepEqual(rcSeen[1], [rcText]); // the proxy filled reasoning_content back in
 });
 
-test('proxyRequest: 上游 4xx 错误体写入日志(401 得以确诊),且响应仍原样透传', async (t) => {
+test('proxyRequest: upstream 4xx error body written to log (401 diagnosable), response still relayed as-is', async (t) => {
   const warns = [];
   const origWarn = console.warn;
   console.warn = (...a) => warns.push(a.join(' '));
@@ -1139,7 +1142,7 @@ test('proxyRequest: 上游 4xx 错误体写入日志(401 得以确诊),且响应
     t.after(() => closeSrv(up.srv));
     const res = await req(px.port, { method: 'POST', path: '/v1/chat/completions', headers: { 'content-type': 'application/json' } }, '{}');
     assert.equal(res.status, 401);
-    assert.equal(res.body, '{"error":{"message":"invalid api key or subscription expired"}}'); // 客户端仍拿到完整错误体
+    assert.equal(res.body, '{"error":{"message":"invalid api key or subscription expired"}}'); // client still gets the full error body
   } finally {
     console.warn = origWarn;
   }
@@ -1148,7 +1151,7 @@ test('proxyRequest: 上游 4xx 错误体写入日志(401 得以确诊),且响应
   assert.ok(all.includes('subscription expired'));
 });
 
-test('proxyRequest: log.upstreamErrors=false 时不打印上游错误体(仍原样透传)', async (t) => {
+test('proxyRequest: log.upstreamErrors=false does not print the error body (still relayed as-is)', async (t) => {
   const warns = [];
   const origWarn = console.warn;
   console.warn = (...a) => warns.push(a.join(' '));
@@ -1170,7 +1173,7 @@ test('proxyRequest: log.upstreamErrors=false 时不打印上游错误体(仍原�
   assert.ok(!warns.join('\n').includes('boom-secret'));
 });
 
-// ---------- 任务 5:隧道管理器 ----------
+// ---------- Task 5: tunnel manager ----------
 
 const { EventEmitter } = require('node:events');
 
@@ -1187,7 +1190,7 @@ function makeFakeSpawn() {
   return { spawn, calls, children };
 }
 
-test('startTunnel: 按 buildTunnelArgs 拉起子进程', () => {
+test('startTunnel: spawns the child with buildTunnelArgs', () => {
   const fake = makeFakeSpawn();
   const cfg = {
     log: { tunnel: false },
@@ -1198,13 +1201,13 @@ test('startTunnel: 按 buildTunnelArgs 拉起子进程', () => {
     assert.equal(fake.calls.length, 1);
     assert.equal(fake.calls[0].bin, 'cloudflared');
     assert.deepEqual(fake.calls[0].args, ['tunnel', 'run', 'cursor-proxy']);
-    assert.equal(fake.calls[0].opts.stdio, 'ignore'); // log.tunnel=false 时静音
+    assert.equal(fake.calls[0].opts.stdio, 'ignore'); // silent when log.tunnel=false
   } finally {
     tun.stop();
   }
 });
 
-test('startTunnel: log.tunnel=true 时透传子进程输出(stdio=inherit)', () => {
+test('startTunnel: log.tunnel=true relays child output (stdio=inherit)', () => {
   const fake = makeFakeSpawn();
   const cfg = {
     log: { tunnel: true },
@@ -1219,7 +1222,7 @@ test('startTunnel: log.tunnel=true 时透传子进程输出(stdio=inherit)', () 
   }
 });
 
-test('startTunnel: 子进程异常退出后按 restartDelayMs 重启', async (t) => {
+test('startTunnel: restarts after abnormal exit per restartDelayMs', async (t) => {
   const fake = makeFakeSpawn();
   const cfg = {
     log: { tunnel: false },
@@ -1228,14 +1231,14 @@ test('startTunnel: 子进程异常退出后按 restartDelayMs 重启', async (t)
   const tun = proxy.startTunnel(cfg, { spawn: fake.spawn });
   t.after(() => tun.stop());
   assert.equal(fake.calls.length, 1);
-  // 真实子进程退出时触发 'exit' + 'close';ENOENT 时只触发 'error' + 'close'。
-  // 管理器监听 'close' 以统一覆盖两种情况(探针实测)。
+  // A real child emits 'exit' + 'close'; ENOENT emits only 'error' + 'close'.
+  // The manager listens on 'close' to cover both cases uniformly (verified by probe).
   fake.children[0].emit('close', 1, null);
   await new Promise((r) => setTimeout(r, 200));
   assert.equal(fake.calls.length, 2, 'should relaunch after abnormal exit');
 });
 
-test('startTunnel: stop() 终止子进程且不再重启', async (t) => {
+test('startTunnel: stop() kills the child and never restarts', async (t) => {
   const fake = makeFakeSpawn();
   const cfg = {
     log: { tunnel: false },
@@ -1249,7 +1252,7 @@ test('startTunnel: stop() 终止子进程且不再重启', async (t) => {
   assert.equal(fake.calls.length, 1, 'should not relaunch after stop');
 });
 
-test('startTunnel: 二进制不存在(ENOENT)不无限重启,代理仍正常服务', async (t) => {
+test('startTunnel: missing binary (ENOENT) does not restart forever; proxy keeps serving', async (t) => {
   const up = await startFakeUpstream((rq, rs) => rs.end('ok'));
   t.after(() => closeSrv(up.srv));
   const cfg = {
@@ -1266,36 +1269,36 @@ test('startTunnel: 二进制不存在(ENOENT)不无限重启,代理仍正常服�
     const p = await startProxy(cfg);
     t.after(() => closeSrv(p.srv));
     const res = await req(p.port, { method: 'POST', path: '/v1/chat/completions', headers: {} }, '{}');
-    assert.equal(res.status, 200);   // 隧道挂掉不影响代理
+    assert.equal(res.status, 200);   // a broken tunnel does not affect the proxy
     assert.equal(res.body, 'ok');
-    await new Promise((r) => setTimeout(r, 120)); // 等 spawn 的 ENOENT 暴露
+    await new Promise((r) => setTimeout(r, 120)); // wait for the spawn ENOENT to surface
     assert.ok(errs.join('\n').includes('cop-nonexistent-binary-xyz'), 'should report the missing binary');
   } finally {
     console.error = origErr;
   }
 });
 
-test('startTunnel: ENOENT 只 spawn 一次,不无限重启(断言 spawn 次数)', async (t) => {
+test('startTunnel: ENOENT spawns once only, no infinite restart (assert spawn count)', async (t) => {
   const fake = makeFakeSpawn();
   const cfg = {
     log: { tunnel: false },
     tunnel: { enabled: true, binary: 'cop-missing', name: 't', configFile: '', restartDelayMs: 20 },
   };
   const origErr = console.error;
-  console.error = () => {}; // 抑制预期的错误信息,避免污染测试输出
+  console.error = () => {}; // suppress the expected error output so it does not pollute the test log
   const tun = proxy.startTunnel(cfg, { spawn: fake.spawn });
   t.after(() => { tun.stop(); console.error = origErr; });
   const child = fake.children[0];
-  // 模拟真实的 ENOENT 事件序:'error'(code=ENOENT) 后跟 'close'
+  // Simulate the real ENOENT event order: 'error' (code=ENOENT) followed by 'close'
   child.emit('error', Object.assign(new Error('spawn cop-missing ENOENT'), { code: 'ENOENT' }));
   child.emit('close', -2, null);
-  await new Promise((r) => setTimeout(r, 200)); // 远大于 restartDelayMs*2
+  await new Promise((r) => setTimeout(r, 200)); // well above restartDelayMs*2
   console.error = origErr;
   assert.equal(fake.calls.length, 1, 'ENOENT must not trigger relaunch');
   assert.equal(tun.state.restarts, 0, 'restarts must stay 0 on ENOENT');
 });
 
-test('startTunnel: 致命 spawn 错误(EACCES)同样不无限重启', async (t) => {
+test('startTunnel: fatal spawn error (EACCES) also does not restart forever', async (t) => {
   const fake = makeFakeSpawn();
   const errs = [];
   const origErr = console.error;
@@ -1323,4 +1326,86 @@ test('health endpoint: GET /health returns 200 without upstream or auth', async 
     assert.equal(res.status, 200);
     assert.deepEqual(await res.json(), { status: 'ok' });
   }
+});
+
+// ---------- Responses input normalization (structured tool output → input/<i>/output 400) ----------
+
+test('normalizeOutputValue: strings are preserved as-is', () => {
+  assert.equal(proxy.normalizeOutputValue('hello'), 'hello');
+  assert.equal(proxy.normalizeOutputValue(''), '');
+});
+
+test('normalizeOutputValue: objects serialize to JSON text (no more upstream union validation error)', () => {
+  assert.equal(proxy.normalizeOutputValue({ ok: true, n: 2 }), '{"ok":true,"n":2}');
+  assert.equal(proxy.normalizeOutputValue([{ a: 1 }]), '{"a":1}');
+});
+
+test('normalizeOutputValue: null/undefined become empty text, numbers and booleans become strings', () => {
+  assert.equal(proxy.normalizeOutputValue(null), '');
+  assert.equal(proxy.normalizeOutputValue(undefined), '');
+  assert.equal(proxy.normalizeOutputValue(42), '42');
+  assert.equal(proxy.normalizeOutputValue(false), 'false');
+});
+
+test('normalizeOutputValue: pure-text parts collapse to a string, image parts are kept', () => {
+  assert.equal(proxy.normalizeOutputValue([
+    { type: 'input_text', text: 'a' },
+    { type: 'text', text: 'b' },
+    'c',
+  ]), 'a\nb\nc');
+  const withImage = proxy.normalizeOutputValue([
+    { type: 'input_text', text: 'shot' },
+    { type: 'input_image', image_url: 'data:image/png;base64,AAA' },
+  ]);
+  assert.ok(Array.isArray(withImage));
+  assert.deepEqual(withImage[1], { type: 'input_image', image_url: 'data:image/png;base64,AAA' });
+});
+
+test('normalizeOutputValue: invalid parts downgrade to text without losing content', () => {
+  // after pure-text normalization a single-element array collapses to a string
+  assert.equal(proxy.normalizeOutputValue([{ type: 'weird', payload: { x: 1 } }]), '{"type":"weird","payload":{"x":1}}');
+  // mixed with an image, the array stays and the invalid part is downgraded in place
+  const mixed = proxy.normalizeOutputValue([{ type: 'weird' }, { type: 'input_image', image_url: 'data:x' }]);
+  assert.deepEqual(mixed, [{ type: 'input_text', text: '{"type":"weird"}' }, { type: 'input_image', image_url: 'data:x' }]);
+});
+
+test('sanitizeResponsesInput: input[6].output object → string, with index reported', () => {
+  const input = [];
+  for (let i = 0; i < 6; i += 1) input.push({ type: 'message', role: i % 2 ? 'assistant' : 'user', content: [{ type: 'input_text', text: `m${i}` }] });
+  input.push({ type: 'function_call_output', call_id: 'call_1', output: { structured: true } });
+  const body = Buffer.from(JSON.stringify({ model: 'x', input }));
+  const out = proxy.sanitizeResponsesInput(body);
+  assert.equal(out.changes.length, 1);
+  assert.equal(out.changes[0].index, 6);
+  assert.equal(out.changes[0].field, 'output');
+  const parsed = JSON.parse(out.body.toString('utf8'));
+  assert.equal(parsed.input[6].output, '{"structured":true}');
+  assert.equal(parsed.input[0].content[0].text, 'm0'); // other items untouched
+});
+
+test('sanitizeResponsesInput: valid and unparsable bodies returned unchanged (same Buffer)', () => {
+  const valid = Buffer.from(JSON.stringify({ input: [{ type: 'message', role: 'user', content: 'hi' }, { type: 'function_call_output', call_id: 'c', output: 'ok' }] }));
+  assert.equal(proxy.sanitizeResponsesInput(valid).body, valid);
+  const notJson = Buffer.from('not json');
+  assert.equal(proxy.sanitizeResponsesInput(notJson).body, notJson);
+  const noInput = Buffer.from(JSON.stringify({ messages: [{ role: 'tool', output: { a: 1 } }] }));
+  assert.equal(proxy.sanitizeResponsesInput(noInput).body, noInput);
+});
+
+test('describeInputItem: locates the request item from a schema error path, prints shape only', () => {
+  const input = [];
+  for (let i = 0; i < 6; i += 1) input.push({ type: 'message', role: 'user', content: 'm' });
+  input.push({ type: 'function_call_output', call_id: 'call_1', output: { secret: 'do-not-log' } });
+  const body = Buffer.from(JSON.stringify({ input }));
+  const detail = proxy.describeInputItem(body, 'Validation failed: input/6/output: must be string; input/6/output: must be array');
+  assert.match(detail, /input\[6\]/);
+  assert.match(detail, /function_call_output/);
+  assert.match(detail, /output=object\{secret\}/);
+  assert.ok(!detail.includes('do-not-log'));
+});
+
+test('describeInputItem: non-schema errors or missing items return null / an explicit note', () => {
+  assert.equal(proxy.describeInputItem(Buffer.from('{}'), 'upstream exploded'), null);
+  const detail = proxy.describeInputItem(Buffer.from(JSON.stringify({ input: [] })), 'input/6/output: bad');
+  assert.match(detail, /item absent/);
 });

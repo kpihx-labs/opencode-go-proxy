@@ -33,5 +33,7 @@ deploy_homelab:
         exit 1
       fi
     - docker exec cursor-go-proxy node -e "fetch('http://127.0.0.1:8787/health').then(r=>{if(!r.ok)process.exit(1);console.log('health OK')}).catch(()=>process.exit(1))"
-    - docker logs --tail 25 cursor-go-proxy
+    # Real end-to-end regression test: runs inside the container, token from its env (never printed)
+    - docker exec -i cursor-go-proxy node - < tests/e2e/structured-output.js
+    - docker logs --tail 40 cursor-go-proxy
     - docker image prune -f || true

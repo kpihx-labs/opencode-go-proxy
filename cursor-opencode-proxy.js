@@ -40,12 +40,13 @@ function loadDotEnv(file) {
 
 const STRATEGIES = ['auto', 'per-request', 'static'];
 const PROBE_HEADERS = ['x-session-id', 'x-client-session-id', 'x-request-id'];
-// 设备级兜底头:仅当上面一个会话头都没出现时才参与。
-// 起因:Cursor 官方确认(forum.cursor.com topic 166994, CursorStaff 回复)发往自定义 OpenAI 兼容 base URL 的请求
-// 不带任何 conversation/agent 身份头,故 auto 策略原本每次请求都新 UUID。
-// cf-warp-tag-id 由 Cloudflare 注入,是跨请求稳定的设备标识(同一设备的所有对话会共用同一 session,属过渡妥协)。
+// Device-level fallback header: it only participates when none of the session headers above appeared.
+// Background: Cursor confirmed (forum.cursor.com topic 166994, CursorStaff reply) that requests sent to a
+// custom OpenAI-compatible base URL carry no conversation/agent identity header, so the auto strategy used
+// to mint a new UUID per request. cf-warp-tag-id is injected by Cloudflare and is stable across requests
+// for one device (all conversations on a device share a session: a transitional compromise).
 const DEVICE_PROBE_HEADERS = ['cf-warp-tag-id'];
-const HOP_BY_HOP = ['host', 'connection', 'keep-alive', 'expect', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailer', 'transfer-encoding', 'upgrade']; // expect: Node 上游请求不会自动发 100 Continue,透传会令上游挂起
+const HOP_BY_HOP = ['host', 'connection', 'keep-alive', 'expect', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailer', 'transfer-encoding', 'upgrade']; // expect: Node upstream requests do not send 100 Continue automatically; forwarding it would hang the upstream
 const HEADER_TOKEN_RE = /^[-!#$%&'*+.^_`|~0-9A-Za-z]+$/; // RFC 7230 field-name token
 
 function loadConfig(file, env = process.env) {
@@ -69,8 +70,11 @@ function loadConfig(file, env = process.env) {
     auth: { enabled: false, header: 'authorization', token: '' },
     tunnel: { enabled: false, binary: 'cloudflared', name: 'cursor-proxy', configFile: '', restartDelayMs: 5000 },
     session: { strategy: 'auto', header: 'x-opencode-session', staticId: '00000000-0000-4000-8000-000000000000', ttlMs: 7200000 },
-    // A(replay)默认关:回填 reasoning_content 会被上游拼进上下文,使模型偏向早前推理,Cursor 侧表现为“跳回之前的对话进度”。需要时显式开启。
-    // B(fallbackDisabled)默认开:仅在上游 400 提及 reasoning_content 时降级重发一次,不往历史里注入任何内容。
+    // A (replay) is off by default: filling reasoning_content back gets concatenated into the context by
+    // the upstream, biasing the model toward earlier reasoning (Cursor shows this as "jumping back" in the
+    // conversation). Only enable it explicitly when that side effect is acceptable.
+    // B (fallbackDisabled) is on by default: only on an upstream 400 mentioning reasoning_content, retry
+    // once with thinking disabled, injecting nothing into the history.
     reasoning: { replay: false, fallbackDisabled: true, cacheTtlMs: 7200000, maxEntries: 2000 },
     log: { headers: true, body: false, tunnel: false, upstreamErrors: true },
   };
@@ -89,7 +93,8 @@ function loadConfig(file, env = process.env) {
     if (missingApiKey) parts.push('apiKey');
     throw new Error(`config: missing: ${parts.join(', ')}`);
   }
-  // baseUrl 双入口(文件/环境变量)的最终值统一校验:非法或协议不在 http(s) 白名单,启动即拒绝。
+  // Validate the final baseUrl value from both entry points (file/env): reject at startup when invalid or
+  // when the protocol is not in the http(s) allowlist.
   let baseUrlValid = true;
   try {
     const u = new URL(cfg.baseUrl);
@@ -118,12 +123,13 @@ function loadConfig(file, env = process.env) {
     // Secrets are never read from config.json; PROXY_AUTH_TOKEN lives in .env.
   }
   if (typeof env.COP_AUTH_TOKEN === 'string' && env.COP_AUTH_TOKEN) cfg.auth.token = env.COP_AUTH_TOKEN;
-  // 开鉴权却空令牌 = 以为受保护实则全开放,启动即拒绝
+  // auth enabled with an empty token = believed protected but actually fully open: reject at startup
   if (cfg.auth.enabled && !cfg.auth.token.trim()) {
     throw new Error('config: auth.enabled is true but no access token was found (set PROXY_AUTH_TOKEN in .env)');
   }
-  // session.header 不能与 auth.header 同名:proxyRequest 会无条件写入 headers['authorization']=上游 apiKey,
-  // 若随后 headers[session.header]=sessionId 与之同名则覆盖上游鉴权头,导致上游 401。无论鉴权是否开启都必须拦截。
+  // session.header must differ from auth.header: proxyRequest unconditionally writes
+  // headers['authorization'] = upstream apiKey, and a later headers[session.header] = sessionId with the
+  // same name would overwrite the upstream auth header and cause an upstream 401. Enforced with auth off too.
   if (cfg.session.header.toLowerCase() === cfg.auth.header.toLowerCase()) {
     throw new Error(`config: auth.header and session.header must differ, both are ${JSON.stringify(cfg.auth.header)}`);
   }
@@ -173,7 +179,8 @@ function filterHeaders(headers) {
   return out;
 }
 
-// 常量时间令牌比对:先 sha256 归一化为等长摘要,再 timingSafeEqual,避免长度与时序泄露
+// Constant-time token comparison: sha256 normalizes both sides to equal-length digests, then
+// timingSafeEqual, avoiding length and timing leaks.
 function checkAuth(authCfg, headers) {
   if (!authCfg || !authCfg.enabled) return true;
   if (typeof authCfg.token !== 'string' || !authCfg.token) return false;
@@ -189,7 +196,7 @@ function checkAuth(authCfg, headers) {
   return crypto.timingSafeEqual(a, b);
 }
 
-// cloudflared 参数拼装:独立成纯函数便于单测
+// cloudflared argument assembly: a pure function so it is easy to unit test
 function buildTunnelArgs(tunnelCfg) {
   const args = ['tunnel'];
   if (tunnelCfg.configFile && String(tunnelCfg.configFile).trim()) args.push('--config', tunnelCfg.configFile);
@@ -197,27 +204,31 @@ function buildTunnelArgs(tunnelCfg) {
   return args;
 }
 
-// ---- 从 cloudflared config.yml 推导 Cursor 应填的公网 Base URL ----
-// 起因:Cursor 不能填 127.0.0.1(其服务端代发 BYOK 请求,SSRF 防护拒绝私有网段),
-// 而代理只监听 127.0.0.1,唯一的公网地址就是隧道 ingress 的 hostname,故直接从中读取,免得再抄一遍。
-// 只做够用的手写扫描(零依赖):识别 block style 的 ingress 列表项,取 hostname 与 service。
-// 不支持 flow style(`- {hostname: x}`)、锚点/别名与多行标量——cloudflared tunnel create 生成的是 block style。
+// ---- Derive the public Base URL Cursor must use from cloudflared config.yml ----
+// Background: Cursor cannot use 127.0.0.1 (it dispatches BYOK requests server-side and its SSRF protection
+// rejects private ranges), while the proxy listens on 127.0.0.1 only. The only public address is the tunnel
+// ingress hostname, so read it from there instead of copying it by hand.
+// Just enough hand-written scanning (zero dependencies): recognize block-style ingress list items and take
+// hostname and service. Flow style (`- {hostname: x}`), anchors/aliases and multi-line scalars are not
+// supported; `cloudflared tunnel create` generates block style.
 
-// 去掉 YAML 标量的包裹引号与行内注释;不抛异常(解析失败只影响一句启动提示)
+// Strip wrapping quotes and inline comments from a YAML scalar; never throws (a parse failure only affects
+// one startup hint)
 function stripYamlScalar(raw) {
   let v = String(raw == null ? '' : raw).trim();
   if (!v) return '';
   const q = v[0];
   if (q === '"' || q === "'") {
     const end = v.indexOf(q, 1);
-    return end > 0 ? v.slice(1, end) : v.slice(1); // 未闭合引号:尽力而为
+    return end > 0 ? v.slice(1, end) : v.slice(1); // unclosed quote: best effort
   }
-  const hash = v.indexOf('#'); // YAML 要求 # 前有空白才算注释,这里放宽为见到即截断
+  const hash = v.indexOf('#'); // YAML requires whitespace before # for a comment; here we truncate on sight
   if (hash >= 0) v = v.slice(0, hash);
   return v.trim();
 }
 
-// 返回 [{ hostname, service }]:只保留带 hostname 的项(ingress 末尾的 catch-all 天然被过滤掉)
+// Returns [{ hostname, service }]: keep only entries with a hostname (the trailing catch-all ingress is
+// naturally filtered out)
 function parseTunnelHostnames(yamlText) {
   const entries = [];
   let inIngress = false;
@@ -231,18 +242,18 @@ function parseTunnelHostnames(yamlText) {
       if (indent === 0 && /^ingress\s*:/.test(trimmed)) { inIngress = true; ingressIndent = indent; }
       continue;
     }
-    if (indent <= ingressIndent) break; // 缩进回到顶层,ingress 块结束
+    if (indent <= ingressIndent) break; // indentation back to top level: ingress block ended
     const isItem = trimmed === '-' || trimmed.startsWith('- ');
     const kv = /^-?\s*([A-Za-z0-9_.-]+)\s*:\s*(.*)$/.exec(trimmed);
     if (isItem) { current = {}; entries.push(current); }
-    if (!kv || !current) continue; // 结构意外的行:跳过而非猜测归属
+    if (!kv || !current) continue; // structurally unexpected line: skip instead of guessing ownership
     if (kv[1] === 'hostname') current.hostname = stripYamlScalar(kv[2]);
     else if (kv[1] === 'service') current.service = stripYamlScalar(kv[2]);
   }
   return entries.filter((e) => e.hostname);
 }
 
-// 多条 ingress 时优先选 service 指向本代理端口的那个 hostname,否则回退首个
+// With several ingress entries, prefer the hostname whose service points at this proxy port, else the first
 function pickPublicHost(entries, port) {
   if (!Array.isArray(entries) || !entries.length) return null;
   const re = new RegExp(`:${port}/?$`);
@@ -250,7 +261,8 @@ function pickPublicHost(entries, port) {
   return (match || entries[0]).hostname || null;
 }
 
-// 启动日志用。任何失败都返回 error 而不抛:推导不出来只影响提示文案,不该拦下代理启动。
+// For the startup log. Any failure returns error rather than throwing: a failed derivation only affects the
+// hint text and must never block the proxy from starting.
 function derivePublicBaseUrl(tunnelCfg, port, readFileFn) {
   const read = readFileFn || ((p) => fs.readFileSync(p, 'utf8'));
   const cf = tunnelCfg && tunnelCfg.configFile ? String(tunnelCfg.configFile).trim() : '';
@@ -274,7 +286,7 @@ function formatCursorSetup(cfg, publicBase) {
     lines.push(`Cursor Base URL: ${publicBase.url}  (ingress hostname "${publicBase.hostname}" from ${cfg.tunnel.configFile})`);
   } else {
     const why = (publicBase && publicBase.error) || 'unknown reason';
-    lines.push(`Cursor Base URL: unknown (${why}) -- use the tunnel's public HTTPS address + /v1; 127.0.0.1 is rejected by Cursor, see README 公网接入`);
+    lines.push(`Cursor Base URL: unknown (${why}) -- use the tunnel's public HTTPS address + /v1; 127.0.0.1 is rejected by Cursor, see README "Public Endpoint"`);
   }
   lines.push(cfg.auth && cfg.auth.enabled
     ? 'Cursor API Key:  read PROXY_AUTH_TOKEN from .env (redacted)'
@@ -282,11 +294,12 @@ function formatCursorSetup(cfg, publicBase) {
   return lines;
 }
 
-// 隧道子进程管理:崩溃按延迟重启;不可恢复的 spawn 失败(ENOENT/EACCES/EPERM,重启无意义)只报错不重启;
-// 任何失败都不影响代理自身对外服务。
-// 监听 'close' 而非 'exit':实测——子进程正常退出触发 'exit'+'close',
-// 而 spawn 失败(ENOENT)只触发 'error'+'close'(无 'exit')。用 'close' 可统一覆盖两种情况,
-// 并保证 state.child 在任何路径下都被清理。
+// Tunnel subprocess management: restart on crash after a delay; unrecoverable spawn failures
+// (ENOENT/EACCES/EPERM: restarting is pointless) are only reported, never retried. No failure affects the
+// proxy's own service.
+// Listen on 'close' rather than 'exit': measured behaviour - a child exiting normally emits 'exit'+'close',
+// while a spawn failure (ENOENT) emits only 'error'+'close' (no 'exit'). 'close' covers both cases uniformly
+// and guarantees state.child is cleared on every path.
 function startTunnel(cfg, deps = {}) {
   const spawn = deps.spawn || childProcess.spawn;
   const tunnelCfg = cfg.tunnel;
@@ -324,7 +337,7 @@ function startTunnel(cfg, deps = {}) {
     if (state.timer) { clearTimeout(state.timer); state.timer = null; }
     const c = state.child;
     state.child = null;
-    if (c) { try { c.kill(); } catch { /* 已退出 */ } }
+    if (c) { try { c.kill(); } catch { /* already exited */ } }
   }
 
   launch();
@@ -339,7 +352,8 @@ function resolveSession(mgr, reqHeaders) {
   if (mgr.cfg.strategy === 'static') return mgr.cfg.staticId;
   if (mgr.cfg.strategy === 'per-request') return randomUUID();
   const now = Date.now();
-  // 同一请求探测到的所有会话头共享同一 uuid:按 PROBE_HEADERS 顺序取首个有效 TTL 命中;否则生成新 uuid 并绑定到全部出现的头。
+  // All session headers probed on one request share the same uuid: take the first valid TTL hit in
+  // PROBE_HEADERS order; otherwise mint a new uuid and bind it to every header seen.
   let uuid = null;
   const seen = [];
   const collect = (names) => {
@@ -353,7 +367,8 @@ function resolveSession(mgr, reqHeaders) {
     }
   };
   collect(PROBE_HEADERS);
-  // 设备级兜底头只在完全没有会话头时才参与:它总是命中,若与真实会话头同场会让后者失去区分度。
+  // The device-level fallback only participates when no session header at all was seen: it always hits,
+  // and alongside a real session header it would blur the distinction between conversations.
   if (seen.length === 0) collect(DEVICE_PROBE_HEADERS);
   if (uuid === null) uuid = randomUUID();
   for (const v of seen) mgr.entries.set(v, { uuid, createdAt: now });
@@ -362,14 +377,14 @@ function resolveSession(mgr, reqHeaders) {
 
 const MAX_BODY = 10 * 1024 * 1024;
 const UPSTREAM_TIMEOUT_MS = 60000;
-const SESSION_HINT_STATUS = new Set([400, 401, 403]); // 上游 session routing 拒绝的典型状态码(规格 5.4)
+const SESSION_HINT_STATUS = new Set([400, 401, 403]); // typical status codes of upstream session routing rejections (spec 5.4)
 
 function redactHeaders(headers, authHeader) {
   const out = {};
   const secret = String(authHeader || 'authorization').toLowerCase();
   for (const [k, v] of Object.entries(headers)) {
     const isSecret = /^authorization$/i.test(k) || k.toLowerCase() === secret;
-    out[k] = isSecret ? 'Bearer ***' : v; // 日志不回显访问令牌/apiKey
+    out[k] = isSecret ? 'Bearer ***' : v; // logs never echo the access token / apiKey
   }
   return out;
 }
@@ -393,17 +408,20 @@ function sendOpenAIError(res, status, message) {
   res.end(body);
 }
 
-// ---- reasoning_content 回放(A)与降级(B) ----
-// 背景:DeepSeek thinking mode 下,凡请求带 tools,历史 assistant 消息必须回传 reasoning_content,否则上游 400。
-// Cursor 走 OpenAI 标准协议,不保留该非标准字段,故长会话必然撞上(见 README)。
-// A:透传响应时旁路提取 reasoning_content,按 assistant 消息指纹缓存;下次请求回填。
-// B:若仍 400 且错误体提及 reasoning_content,注入 thinking.type=disabled 重发一次。
+// ---- reasoning_content replay (A) and fallback (B) ----
+// Background: in DeepSeek thinking mode, whenever a request carries tools, every historical assistant
+// message must send reasoning_content back, or the upstream answers 400. Cursor speaks the standard OpenAI
+// protocol and does not preserve that non-standard field, so long sessions inevitably hit it (see README).
+// A: while relaying the response, extract reasoning_content out-of-band and cache it by assistant-message
+// fingerprint; fill it back into the next request.
+// B: if a 400 still mentions reasoning_content, inject thinking.type=disabled and retry once.
 
 function createReasoningCache() {
   return { entries: new Map() }; // fingerprint -> { reasoning_content, createdAt }
 }
 
-// assistant 消息指纹:不含 tool_call id 与首尾空白,容忍客户端对消息的轻微规范化
+// Assistant message fingerprint: ignores tool_call ids and surrounding whitespace, tolerating light
+// client-side normalization of the message
 function messageFingerprint(msg) {
   if (!msg || typeof msg !== 'object' || msg.role !== 'assistant') return null;
   const content = typeof msg.content === 'string' ? msg.content.trim() : '';
@@ -413,11 +431,11 @@ function messageFingerprint(msg) {
       return `${fn.name == null ? '' : fn.name}(${fn.arguments == null ? '' : String(fn.arguments)})`;
     })
     : [];
-  if (!content && !calls.length) return null; // 空 assistant 消息无法可靠关联
+  if (!content && !calls.length) return null; // an empty assistant message cannot be correlated reliably
   return crypto.createHash('sha256').update(JSON.stringify([content, calls]), 'utf8').digest('hex').slice(0, 32);
 }
 
-// 非流式响应体 -> assistant 消息
+// Non-streaming response body -> assistant message
 function extractAssistantFromJson(text) {
   try {
     const j = JSON.parse(text);
@@ -426,7 +444,7 @@ function extractAssistantFromJson(text) {
   } catch { return null; }
 }
 
-// 流式 SSE -> 累积 delta 重组 assistant 消息(含 reasoning_content 与 tool_calls)
+// Streaming SSE -> accumulate deltas and rebuild the assistant message (reasoning_content + tool_calls)
 function extractAssistantFromSse(text) {
   const out = { role: 'assistant', content: '' };
   const calls = new Map();
@@ -464,12 +482,12 @@ function extractAssistant(text) {
   return extractAssistantFromJson(text) || extractAssistantFromSse(text);
 }
 
-// 缓存上游 assistant 消息的 reasoning_content
+// Cache the reasoning_content of an upstream assistant message
 function rememberReasoning(cache, msg, rcfg) {
   const fp = messageFingerprint(msg);
   if (!fp || !msg || typeof msg.reasoning_content !== 'string' || !msg.reasoning_content) return false;
   cache.entries.set(fp, { reasoning_content: msg.reasoning_content, createdAt: Date.now() });
-  if (cache.entries.size > rcfg.maxEntries) { // 容量上限:淘汰最旧
+  if (cache.entries.size > rcfg.maxEntries) { // capacity limit: evict the oldest entry
     let oldestKey = null;
     let oldest = Infinity;
     for (const [k, v] of cache.entries) if (v.createdAt < oldest) { oldest = v.createdAt; oldestKey = k; }
@@ -485,12 +503,13 @@ function recallReasoning(cache, fp, rcfg) {
   return hit.reasoning_content;
 }
 
-// A:回填。返回 { body, filled, missing };非 JSON / 非 chat 体 / 无可回填时 body 原样返回。
+// A: fill back. Returns { body, filled, missing }; non-JSON / non-chat / nothing to fill -> body unchanged.
 function replayReasoning(buf, cache, rcfg) {
   let parsed;
   try { parsed = JSON.parse(buf.toString('utf8')); } catch { return { body: buf, filled: 0, missing: 0 }; }
   if (!parsed || !Array.isArray(parsed.messages)) return { body: buf, filled: 0, missing: 0 };
-  // 仅请求带 tools 时才需要回传(官方:不带 tools 时 reasoning_content 被忽略但仍计费)
+  // Only needed when the request carries tools (official docs: without tools reasoning_content is ignored
+  // but still billed)
   if (!Array.isArray(parsed.tools) || !parsed.tools.length) return { body: buf, filled: 0, missing: 0 };
   let filled = 0;
   let missing = 0;
@@ -507,7 +526,7 @@ function replayReasoning(buf, cache, rcfg) {
   return { body: Buffer.from(JSON.stringify(parsed), 'utf8'), filled, missing };
 }
 
-// B:注入 thinking disabled(不可解析时返回 null,调用方退回原样透传)
+// B: inject thinking disabled (returns null when unparsable; the caller falls back to plain pass-through)
 function injectThinkingDisabled(buf) {
   let parsed;
   try { parsed = JSON.parse(buf.toString('utf8')); } catch { return null; }
@@ -520,19 +539,107 @@ function looksLikeReasoningError(text) {
   return typeof text === 'string' && /reasoning_content/i.test(text);
 }
 
+// ---- Responses API input normalization ----
+// Background: Cursor sends requests in the Responses format, so tool results land in the `output` field of
+// function_call_output items. The upstream schema only accepts a string or a content-parts array, while
+// Cursor forwards structured tool results (MCP tools return objects) or null verbatim, so the whole request
+// is rejected with 400 validation_error(input/<i>/output). The history is replayed on every turn, so that
+// conversation stays blocked forever. Normalize instead of failing: objects become text, null becomes empty
+// text, non-conforming parts are downgraded to text - nothing is lost.
+
+function normalizeOutputPart(part) {
+  if (typeof part === 'string') return { type: 'input_text', text: part };
+  if (!part || typeof part !== 'object') return { type: 'input_text', text: part == null ? '' : String(part) };
+  if (part.type === 'input_text' && typeof part.text === 'string') return part;
+  if (part.type === 'text' && typeof part.text === 'string') return { type: 'input_text', text: part.text };
+  if (part.type === 'input_image' && typeof part.image_url === 'string') return part;
+  if (part.type === 'input_file' && (typeof part.file_data === 'string' || typeof part.file_id === 'string' || typeof part.file_url === 'string')) return part;
+  if (typeof part.text === 'string') return { type: 'input_text', text: part.text };
+  let text = '';
+  try { text = JSON.stringify(part); } catch { text = ''; }
+  return { type: 'input_text', text };
+}
+
+function normalizeOutputValue(value) {
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value)) {
+    const parts = value.map(normalizeOutputPart);
+    const texts = parts.map((p) => (p.type === 'input_text' ? p.text : null));
+    // A pure-text array collapses into a single string: most compatible, and the model sees the same content
+    if (texts.every((t) => t !== null)) return texts.join('\n');
+    return parts;
+  }
+  if (value == null) return '';
+  if (typeof value === 'object') { try { return JSON.stringify(value); } catch { return ''; } }
+  return String(value);
+}
+
+// Shape summary of a value: type/key names only, never the content (logs may be shared)
+function valueShape(v) {
+  if (v === undefined) return 'undefined';
+  if (v === null) return 'null';
+  if (Array.isArray(v)) return `array(${v.length})`;
+  if (typeof v === 'object') {
+    const keys = Object.keys(v);
+    return `object{${keys.slice(0, 8).join(',')}${keys.length > 8 ? ',…' : ''}}`;
+  }
+  return `${typeof v}(${String(v).slice(0, 40)})`;
+}
+
+// Normalize input[].output of a Responses request body; returns { body, changes }.
+// Non-JSON / non-Responses bodies are returned untouched; when nothing changes the original Buffer is
+// returned (no re-serialization).
+function sanitizeResponsesInput(buf) {
+  const text = buf.toString('utf8');
+  if (!text.includes('"input"') || !text.includes('"output"')) return { body: buf, changes: [] };
+  let parsed;
+  try { parsed = JSON.parse(text); } catch { return { body: buf, changes: [] }; }
+  if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.input)) return { body: buf, changes: [] };
+  const changes = [];
+  parsed.input.forEach((item, index) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return;
+    if (!Object.prototype.hasOwnProperty.call(item, 'output')) return;
+    const before = item.output;
+    const after = normalizeOutputValue(before);
+    const same = typeof before === 'string' ? after === before : JSON.stringify(before) === JSON.stringify(after);
+    if (same) return;
+    item.output = after;
+    changes.push({ index, field: 'output', from: valueShape(before), to: valueShape(after) });
+  });
+  if (!changes.length) return { body: buf, changes };
+  return { body: Buffer.from(JSON.stringify(parsed), 'utf8'), changes };
+}
+
+// Schema error path of an upstream 4xx (input/<i>/<field>) -> locate the matching item in the request,
+// printing shape only, never content.
+function describeInputItem(body, errorText) {
+  const m = /input\/(\d+)\/([A-Za-z0-9_]+)/.exec(String(errorText || ''));
+  if (!m) return null;
+  const index = Number(m[1]);
+  const field = m[2];
+  let parsed;
+  try { parsed = JSON.parse(body.toString('utf8')); } catch { return `input[${index}].${field}: request body is not JSON`; }
+  const input = parsed && Array.isArray(parsed.input) ? parsed.input : null;
+  const item = input ? input[index] : undefined;
+  if (!item || typeof item !== 'object') return `input[${index}].${field}: item absent from request (input length ${input ? input.length : 'n/a'})`;
+  const keys = Object.keys(item);
+  return `input[${index}] type=${item.type || '-'} role=${item.role || '-'} keys=[${keys.slice(0, 10).join(',')}${keys.length > 10 ? ',…' : ''}] ${field}=${valueShape(item[field])}`;
+}
+
 function createHotReloader(cfg) {
-  // 兜底:测试与外部调用可能直接构造 cfg(不经 loadConfig)。与 loadConfig 默认保持一致:A 关、B 开。
+  // Fallback: tests and external callers may build cfg directly (bypassing loadConfig). Keep the same
+  // defaults as loadConfig: A off, B on.
   if (!cfg.reasoning) cfg.reasoning = { replay: false, fallbackDisabled: true, cacheTtlMs: 7200000, maxEntries: 2000 };
   return { config: cfg, sessionMgr: createSessionManager(cfg.session), reasoningCache: createReasoningCache() };
 }
 
 function proxyRequest(req, res, hot) {
   const cfg = hot.config;
-  // 鉴权在 body 缓冲之前:未通过不读取 body、不转发上游
+  // Auth before buffering the body: on failure, do not read the body nor forward upstream
   if (!checkAuth(cfg.auth, req.headers)) {
     console.warn(`${new Date().toISOString()} ${req.method} ${req.url} 401 unauthorized (missing or invalid access token)`);
     sendOpenAIError(res, 401, 'unauthorized: missing or invalid access token');
-    req.resume(); // 排空请求体,避免客户端仍在上传时连接悬挂
+    req.resume(); // drain the request body so the connection does not hang while the client is uploading
     return;
   }
   const chunks = [];
@@ -544,8 +651,8 @@ function proxyRequest(req, res, hot) {
     if (size > MAX_BODY) {
       rejected = true;
       sendOpenAIError(res, 413, 'request body too large (proxy limit 10MB)');
-      req.pause(); // 停止缓冲剩余 body,让客户端先读完 413 错误体,避免立即 destroy 造成 RST
-      res.on('close', () => req.destroy()); // 响应结束后统一中止请求流
+      req.pause(); // stop buffering the rest so the client reads the 413 first, avoiding an immediate RST
+      res.on('close', () => req.destroy()); // abort the request stream once the response is done
       return;
     }
     chunks.push(c);
@@ -559,17 +666,21 @@ function proxyRequest(req, res, hot) {
       logRequest(cfg, req, sessionId);
       if (cfg.log.body) console.log('  body[0:2048]:', body.toString('utf8', 0, 2048));
       const headers = filterHeaders(req.headers);
-      delete headers['content-length']; // Node 按实际转发字节自动设置
-      delete headers['host'];           // Node 按 baseUrl 自动设置上游 host
-      // 客户端访问令牌仅用于本地鉴权:先剔除客户端鉴权头(其恰为 authorization 时也被下面覆盖),再写入上游 apiKey,确保访问令牌不外流上游
+      delete headers['content-length']; // Node sets it automatically from the actual forwarded bytes
+      delete headers['host'];           // Node sets the upstream host automatically from baseUrl
+      // The client access token is only for local auth: drop the client auth header first (overwritten
+      // below when it is authorization), then write the upstream apiKey, so the token never leaves for
+      // the upstream.
       delete headers[String(cfg.auth?.header || 'authorization').toLowerCase()];
       headers['authorization'] = `Bearer ${cfg.apiKey}`;
       headers[cfg.session.header] = sessionId;
       const mod = cfg.baseUrl.startsWith('https:') ? https : http;
-      const MAX_CAPTURE = 2 * 1024 * 1024; // 响应旁路采集上限:只用于提取 reasoning_content 与错误诊断,不参与透传
-      const LOG_ERROR_BODY = 1000; // 上游错误体在日志中的截断长度
+      const MAX_CAPTURE = 2 * 1024 * 1024; // response side-channel capture limit: only for extracting
+                                           // reasoning_content and diagnosing errors, never part of the relay
+      const LOG_ERROR_BODY = 1000; // truncation length of the upstream error body in logs
       let currentUpReq = null;
-      // 发送上行请求。allowFallback=true 时,遇 400 且错误体提及 reasoning_content 会注入 thinking=disabled 重发一次。
+      // Send the upstream request. With allowFallback=true, a 400 whose body mentions reasoning_content
+      // re-sends once with thinking=disabled.
       const sendUpstream = (sendBody, allowFallback) => {
         const upReq = mod.request(cfg.baseUrl, {
           method: req.method,
@@ -578,8 +689,9 @@ function proxyRequest(req, res, hot) {
           timeout: UPSTREAM_TIMEOUT_MS,
         }, (upRes) => {
           const status = upRes.statusCode;
-          console.log(`${new Date().toISOString()} ${req.method} ${req.url} upstream=${status}`); // 规格 5.5:每请求一行上游状态
-          // A:旁路采集成功响应,提取 reasoning_content 以备下轮回填。不阻断 pipe,采集失败只影响回放。
+          console.log(`${new Date().toISOString()} ${req.method} ${req.url} upstream=${status}`); // spec 5.5: one upstream status line per request
+          // A: capture the successful response out-of-band and extract reasoning_content for the next turn.
+          // Does not block the pipe; a capture failure only affects replay.
           if (status === 200 && cfg.reasoning.replay && req.method === 'POST') {
             const cap = [];
             let capSize = 0;
@@ -590,11 +702,12 @@ function proxyRequest(req, res, hot) {
                 if (msg && rememberReasoning(hot.reasoningCache, msg, cfg.reasoning)) {
                   console.log(`[reasoning] cached ${msg.reasoning_content.length} chars for replay`);
                 }
-              } catch { /* 采集失败不得影响透传 */ }
+              } catch { /* a capture failure must never affect the relay */ }
             });
           }
-          // 上游错误:先采集并打印错误体。此前 401 的根因之所以无法确诊,就是因为错误体被直接透传、代理未留痕。
-          // 其中 400 且提及 reasoning_content 时降级重发(B)。
+          // Upstream error: capture and print the error body first. The earlier 401 root cause was
+          // undiagnosable precisely because the body was relayed straight through with no trace in the
+          // proxy. A 400 mentioning reasoning_content is retried with the fallback (B).
           if (status >= 400) {
             const errChunks = [];
             let errSize = 0;
@@ -604,6 +717,10 @@ function proxyRequest(req, res, hot) {
               if (cfg.log?.upstreamErrors !== false && errText) {
                 console.warn(`[upstream] ${status} body: ${errText.slice(0, LOG_ERROR_BODY)}`);
               }
+              // Correlate the schema error path (input/<i>/<field>) with the request item: shape summary,
+              // never content.
+              const schemaDetail = describeInputItem(sendBody, errText);
+              if (schemaDetail) console.warn(`[upstream] schema error -> ${schemaDetail}`);
               if (allowFallback && status === 400 && cfg.reasoning.fallbackDisabled && looksLikeReasoningError(errText)) {
                 const fallback = injectThinkingDisabled(sendBody);
                 if (fallback) {
@@ -612,7 +729,7 @@ function proxyRequest(req, res, hot) {
                   return;
                 }
               }
-              // 原样交回客户端(错误体小,已完整采集;content-length 交 Node 重算)
+              // Hand it back to the client as-is (small body, fully captured; Node recomputes content-length)
               if (res.headersSent) { res.destroy(); return; }
               const outHeaders = filterHeaders(upRes.headers);
               delete outHeaders['content-length'];
@@ -623,7 +740,7 @@ function proxyRequest(req, res, hot) {
             return;
           }
           res.writeHead(status, filterHeaders(upRes.headers));
-          upRes.pipe(res); // 纯透传:不缓冲、不解析、不重组
+          upRes.pipe(res); // pure relay: no buffering, no parsing, no reassembly
           upRes.on('error', () => res.destroy());
           if (SESSION_HINT_STATUS.has(status)) {
             console.warn(`[hint] upstream ${status}: check ${cfg.session.header} injection / upstream session routing (spec 5.4)`);
@@ -642,19 +759,29 @@ function proxyRequest(req, res, hot) {
         upReq.end();
       };
       res.on('close', () => {
-        if (!res.writableEnded && currentUpReq) currentUpReq.destroy(); // 客户端断连 → 中止上游
+        if (!res.writableEnded && currentUpReq) currentUpReq.destroy(); // client disconnected -> abort upstream
       });
-      // A:转发前回填 reasoning_content(仅请求带 tools 时才有意义;解析失败则原样透传)
+      // A: fill reasoning_content back before forwarding (only meaningful with tools;
+      // unparsable -> plain relay)
       let outBody = body;
       if (cfg.reasoning.replay && body.length) {
         const r = replayReasoning(body, hot.reasoningCache, cfg.reasoning);
         outBody = r.body;
         if (r.filled) console.log(`[reasoning] replayed reasoning_content into ${r.filled} assistant message(s)`);
-        if (r.missing) console.warn(`[reasoning] ${r.missing} assistant message(s) with tool_calls lack cached reasoning_content; upstream may reject (see README 已知限制)`);
+        if (r.missing) console.warn(`[reasoning] ${r.missing} assistant message(s) with tool_calls lack cached reasoning_content; upstream may reject (see README known limitations)`);
+      }
+      // Normalize Responses tool outputs: a structured result or null makes the upstream reject the whole
+      // request, and the history is replayed every turn. Without changes sanitizeResponsesInput returns the
+      // original Buffer, so valid requests pay nothing.
+      const sanitized = sanitizeResponsesInput(outBody);
+      outBody = sanitized.body;
+      for (const c of sanitized.changes) {
+        console.warn(`[sanitize] input[${c.index}].${c.field}: ${c.from} -> ${c.to}`);
       }
       sendUpstream(outBody, true);
     } catch (e) {
-      // 同步段兜底(如非法 baseUrl):不让异常逸出崩溃进程,统一转 502 OpenAI 错误格式。
+      // Synchronous-section safety net (e.g. invalid baseUrl): never let an exception escape and crash the
+      // process; answer 502 in OpenAI error format.
       sendOpenAIError(res, 502, `upstream request failed: ${e.message}`);
     }
   });
@@ -680,7 +807,7 @@ function applyHotConfig(hot, file) {
   try {
     const next = loadConfig(file, process.env);
     hot.config = next;
-    hot.sessionMgr.cfg = next.session; // session 策略/头名/TTL 热更新,映射保留
+    hot.sessionMgr.cfg = next.session; // session strategy/header/TTL hot reload, mapping preserved
     return { ok: true, config: next };
   } catch (e) {
     console.warn(`[hot-reload] keep old config: ${e.message}`);
@@ -710,7 +837,7 @@ function watchConfig(file, onChange) {
     console.warn(`[hot-reload] disabled: cannot watch ${file}: ${e.message}`);
     return null;
   }
-  watcher.on('error', (e) => console.warn(`[hot-reload] watcher error: ${e.message}`)); // 配置文件消失等场景退化为告警,而非未捕获异常崩溃
+  watcher.on('error', (e) => console.warn(`[hot-reload] watcher error: ${e.message}`)); // degrade to a warning when the config file disappears, instead of crashing on an uncaught exception
   return watcher;
 }
 
@@ -739,8 +866,9 @@ function main() {
     console.log(cfg.auth.enabled
       ? `auth: enabled via header "${cfg.auth.header}"`
       : 'auth: disabled (anyone who can reach this port can use your upstream key)');
-    // Cursor 必须填公网 HTTPS 地址:127.0.0.1 会被其服务端 SSRF 防护拒绝。
-    // 该地址只能来自隧道 ingress,故从 config.yml 推导;推导失败只提示,不影响启动。
+    // Cursor requires a public HTTPS address: 127.0.0.1 is rejected by its server-side SSRF protection.
+    // That address can only come from the tunnel ingress, so derive it from config.yml; a failed
+    // derivation is only a hint and never blocks startup.
     for (const line of formatCursorSetup(cfg, derivePublicBaseUrl(cfg.tunnel, cfg.port))) console.log(line);
   });
   srv.on('error', (e) => {
@@ -759,11 +887,11 @@ function main() {
   const shutdown = () => {
     if (tunnel) tunnel.stop();
     srv.close(() => process.exit(0));
-    setTimeout(() => process.exit(0), 1000).unref(); // 兜底:关闭超时也退出
+    setTimeout(() => process.exit(0), 1000).unref(); // safety net: exit even if close hangs
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
-  process.on('exit', () => { if (tunnel) tunnel.stop(); }); // 同步清理,避免遗留孤儿 cloudflared
+  process.on('exit', () => { if (tunnel) tunnel.stop(); }); // synchronous cleanup, no orphan cloudflared
 
   watchConfig(configFile, () => {
     const r = applyHotConfig(hot, configFile);
@@ -784,4 +912,5 @@ module.exports = {
   parseTunnelHostnames, pickPublicHost, derivePublicBaseUrl, formatCursorSetup,
   createReasoningCache, messageFingerprint, extractAssistant, extractAssistantFromJson, extractAssistantFromSse,
   rememberReasoning, recallReasoning, replayReasoning, injectThinkingDisabled, looksLikeReasoningError,
+  normalizeOutputPart, normalizeOutputValue, valueShape, sanitizeResponsesInput, describeInputItem,
 };
