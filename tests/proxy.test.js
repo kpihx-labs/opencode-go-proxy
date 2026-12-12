@@ -457,13 +457,13 @@ test('loadConfig: auth/tunnel 缺省时均为关闭状态(向后兼容)', () => 
 test('loadConfig: auth/tunnel 字段被解析', () => {
   const cfg = proxy.loadConfig(makeConfigFile({
     ...VALID,
-    auth: { enabled: true, header: 'x-api-token', token: 'tok-123' },
+    auth: { enabled: true, header: 'x-api-token' },
     tunnel: { enabled: true, binary: 'C:/cf/cloudflared.exe', name: 'my-tunnel', configFile: 'C:/cf/config.yml', restartDelayMs: 1000 },
     log: { headers: false, body: false, tunnel: true },
-  }), {});
+  }), { COP_AUTH_TOKEN: 'tok-from-env' });
   assert.equal(cfg.auth.enabled, true);
   assert.equal(cfg.auth.header, 'x-api-token');
-  assert.equal(cfg.auth.token, 'tok-123');
+  assert.equal(cfg.auth.token, 'tok-from-env');
   assert.equal(cfg.tunnel.enabled, true);
   assert.equal(cfg.tunnel.binary, 'C:/cf/cloudflared.exe');
   assert.equal(cfg.tunnel.name, 'my-tunnel');
@@ -472,15 +472,15 @@ test('loadConfig: auth/tunnel 字段被解析', () => {
   assert.equal(cfg.log.tunnel, true);
 });
 
-test('loadConfig: auth.enabled=true 且 token 为空抛出错误', () => {
+test('loadConfig: auth.enabled=true without PROXY_AUTH_TOKEN throws', () => {
   assert.throws(
     () => proxy.loadConfig(makeConfigFile({ ...VALID, auth: { enabled: true } }), {}),
-    /auth\.token/,
+    /PROXY_AUTH_TOKEN/,
   );
 });
 
-test('loadConfig: COP_AUTH_TOKEN 覆盖 auth.token', () => {
-  const cfg = proxy.loadConfig(makeConfigFile({ ...VALID, auth: { enabled: true, token: 'from-file' } }), { COP_AUTH_TOKEN: 'from-env' });
+test('loadConfig: COP_AUTH_TOKEN provides the access token from env', () => {
+  const cfg = proxy.loadConfig(makeConfigFile({ ...VALID, auth: { enabled: true } }), { COP_AUTH_TOKEN: 'from-env' });
   assert.equal(cfg.auth.token, 'from-env');
 });
 
@@ -524,8 +524,8 @@ test('loadConfig: auth.header 与 session.header 相同时抛出错误', () => {
   assert.throws(
     () => proxy.loadConfig(makeConfigFile({
       ...VALID,
-      auth: { enabled: true, header: 'x-opencode-session', token: 'tok' },
-    }), {}),
+      auth: { enabled: true, header: 'x-opencode-session' },
+    }), { COP_AUTH_TOKEN: 'tok' }),
     /must differ/,
   );
 });
@@ -545,8 +545,8 @@ test('loadConfig: auth.header 与 session.header 仅大小写不同也视为冲�
     () => proxy.loadConfig(makeConfigFile({
       ...VALID,
       session: { ...VALID.session, header: 'authorization' },
-      auth: { enabled: true, header: 'Authorization', token: 'tok' },
-    }), {}),
+      auth: { enabled: true, header: 'Authorization' },
+    }), { COP_AUTH_TOKEN: 'tok' }),
     /must differ/,
   );
 });
@@ -593,10 +593,10 @@ test('checkAuth: token 非字符串或缺失时短路拒绝(防 String(undefined
   assert.equal(proxy.checkAuth({ enabled: true, header: 'authorization', token: '' }, { authorization: 'Bearer ' }), false);
 });
 
-test('loadConfig: auth.enabled=true 且 token 为纯空白串抛出错误', () => {
+test('loadConfig: blank PROXY_AUTH_TOKEN throws when auth is enabled', () => {
   assert.throws(
-    () => proxy.loadConfig(makeConfigFile({ ...VALID, auth: { enabled: true, token: '   ' } }), {}),
-    /auth\.token/,
+    () => proxy.loadConfig(makeConfigFile({ ...VALID, auth: { enabled: true } }), { COP_AUTH_TOKEN: '   ' }),
+    /PROXY_AUTH_TOKEN/,
   );
 });
 
@@ -849,7 +849,7 @@ test('derivePublicBaseUrl: config.yml 无 hostname 时返回 error', () => {
   assert.ok(r.error);
 });
 
-test('formatCursorSetup: 打印公网 Base URL 与访问令牌(便于直接照抄到 Cursor)', () => {
+test('formatCursorSetup: prints public Base URL and a redacted token hint', () => {
   const lines = proxy.formatCursorSetup(
     { auth: { enabled: true, header: 'authorization', token: 'cop-abc123' }, tunnel: { configFile: 'C:/cf/config.yml' } },
     { url: 'https://proxy.example.com/v1', hostname: 'proxy.example.com', error: null },
@@ -857,8 +857,8 @@ test('formatCursorSetup: 打印公网 Base URL 与访问令牌(便于直接照�
   assert.equal(lines.length, 2);
   assert.ok(lines[0].includes('https://proxy.example.com/v1'));
   assert.ok(lines[0].includes('proxy.example.com'));
-  assert.ok(lines[1].includes('cop-abc123'));
-  assert.ok(lines[1].includes('not the upstream apiKey')); // 明确区分,避免把上游 key 误填进 Cursor
+  assert.ok(lines[1].includes('PROXY_AUTH_TOKEN'));
+  assert.ok(!lines.join('\n').includes('cop-abc123')); // no secret value ever printed
 });
 
 test('formatCursorSetup: 只打印访问令牌,绝不回显上游 apiKey', () => {
@@ -879,7 +879,7 @@ test('formatCursorSetup: 鉴权关闭时提示填任意值,不提示空令牌', 
   assert.ok(/any/i.test(lines[1]));
 });
 
-test('formatCursorSetup: 地址推导失败时给出 unknown 与指引,令牌行照常打印', () => {
+test('formatCursorSetup: address failure still prints redacted token hint', () => {
   const lines = proxy.formatCursorSetup(
     { auth: { enabled: true, header: 'authorization', token: 'cop-abc123' }, tunnel: { configFile: 'C:/nope.yml' } },
     { url: null, hostname: null, error: 'cannot read C:/nope.yml: ENOENT' },
@@ -888,7 +888,8 @@ test('formatCursorSetup: 地址推导失败时给出 unknown 与指引,令牌行
   assert.ok(lines[0].includes('unknown'));
   assert.ok(lines[0].includes('ENOENT'));
   assert.ok(lines[0].includes('README'));
-  assert.ok(lines[1].includes('cop-abc123')); // 地址推导失败不影响令牌提示
+  assert.ok(lines[1].includes('PROXY_AUTH_TOKEN'));
+  assert.ok(!lines.join('\n').includes('cop-abc123'));
 });
 
 // ---------- 任务 4:隧道参数构造 ----------
@@ -1310,4 +1311,16 @@ test('startTunnel: 致命 spawn 错误(EACCES)同样不无限重启', async (t) 
   await new Promise((r) => setTimeout(r, 200));
   console.error = origErr;
   assert.equal(fake.calls.length, 1, 'EACCES must not trigger relaunch');
+});
+
+test('health endpoint: GET /health returns 200 without upstream or auth', async (t) => {
+  const srv = proxy.createServer(proxy.createHotReloader(proxy.loadConfig(makeConfigFile(VALID), {})));
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => srv.close(resolve)));
+  const port = srv.address().port;
+  for (const path of ['/health', '/healthz']) {
+    const res = await fetch(`http://127.0.0.1:${port}${path}`);
+    assert.equal(res.status, 200);
+    assert.deepEqual(await res.json(), { status: 'ok' });
+  }
 });

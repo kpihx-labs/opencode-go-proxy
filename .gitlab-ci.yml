@@ -1,0 +1,37 @@
+stages:
+  - deploy
+
+variables:
+  DOCKER_DRIVER: overlay2
+  GIT_CLEAN_FLAGS: -ffdx -e .env
+
+deploy_homelab:
+  stage: deploy
+  tags:
+    - homelab
+  only:
+    - main
+  script:
+    - echo "Deploying opencode-go-proxy to homelab..."
+    - printf 'OPENCODE_API_KEY=%s\n' "$OPENCODE_API_KEY" > .env
+    - printf 'PROXY_AUTH_TOKEN=%s\n' "$PROXY_AUTH_TOKEN" >> .env
+    - docker builder prune -af --filter "until=1h" || true
+    - docker compose -p opencode-go-proxy config -q
+    - docker compose -p opencode-go-proxy down --remove-orphans || true
+    - docker compose -p opencode-go-proxy up -d --build --remove-orphans
+    - |
+      for attempt in $(seq 1 60); do
+        status="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}starting{{end}}' cursor-go-proxy 2>/dev/null || true)"
+        if [ "$status" = "healthy" ]; then break; fi
+        sleep 3
+      done
+    - |
+      status="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}starting{{end}}' cursor-go-proxy 2>/dev/null || true)"
+      if [ "$status" != "healthy" ]; then
+        docker ps -a --filter name=cursor-go-proxy
+        docker logs --tail 120 cursor-go-proxy
+        exit 1
+      fi
+    - docker exec cursor-go-proxy node -e "fetch('http://127.0.0.1:8787/health').then(r=>{if(!r.ok)process.exit(1);console.log('health OK')}).catch(()=>process.exit(1))"
+    - docker logs --tail 25 cursor-go-proxy
+    - docker image prune -f || true

@@ -1,0 +1,48 @@
+name: opencode-go-proxy
+
+services:
+  proxy:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: cursor-go-proxy
+    restart: unless-stopped
+
+    env_file:
+      - path: .env
+        required: false
+
+    networks:
+      - proxy
+
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=proxy"
+
+      - "traefik.http.routers.cursor-go.rule=Host(`cursor-go.kpihx-labs.com`)"
+      - "traefik.http.routers.cursor-go.entrypoints=websecure"
+      - "traefik.http.routers.cursor-go.tls=true"
+      - "traefik.http.routers.cursor-go.tls.certresolver=myresolver"
+      - "traefik.http.routers.cursor-go.middlewares=cursor-go-headers"
+
+      - "traefik.http.routers.cursor-go-fallback.rule=Host(`cursor-go.homelab`)"
+      - "traefik.http.routers.cursor-go-fallback.entrypoints=websecure"
+      - "traefik.http.routers.cursor-go-fallback.tls=true"
+      - "traefik.http.routers.cursor-go-fallback.middlewares=cursor-go-headers"
+
+      - "traefik.http.services.cursor-go.loadbalancer.server.port=8787"
+
+      - "traefik.http.middlewares.cursor-go-headers.headers.browserxssfilter=true"
+      - "traefik.http.middlewares.cursor-go-headers.headers.contenttypenosniff=true"
+      - "traefik.http.middlewares.cursor-go-headers.headers.framedeny=true"
+
+networks:
+  proxy:
+    external: true

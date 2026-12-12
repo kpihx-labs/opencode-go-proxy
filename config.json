@@ -1,11 +1,9 @@
 {
   "port": 8787,
-  "baseUrl": "https://open.bigmodel.cn/api/paas/v4",
-  "apiKey": "your-api-key",
+  "baseUrl": "https://opencode.ai/inference/go/openai/v1",
   "auth": {
-    "enabled": false,
-    "header": "authorization",
-    "token": ""
+    "enabled": true,
+    "header": "authorization"
   },
   "tunnel": {
     "enabled": false,

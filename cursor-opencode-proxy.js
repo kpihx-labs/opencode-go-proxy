@@ -7,6 +7,37 @@ const childProcess = require('node:child_process');
 const crypto = require('node:crypto');
 const { randomUUID } = crypto;
 
+// .env is the single source of truth for secrets. No value is ever logged.
+// OPENCODE_API_KEY -> upstream key; PROXY_AUTH_TOKEN -> Cursor-facing access token.
+function loadDotEnv(file) {
+  let raw = null;
+  try { raw = fs.readFileSync(file, 'utf8'); } catch { /* env_file may inject values instead */ }
+  if (raw) {
+    for (const line of raw.split(/\r?\n/)) {
+      const m = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/.exec(line);
+      if (!m) continue;
+      let value = m[2];
+      if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+        value = value.slice(1, -1);
+      }
+      if (process.env[m[1]] === undefined) process.env[m[1]] = value;
+    }
+  }
+  // Mapping also runs when secrets come from Docker env_file (no .env inside the image).
+  const key = process.env.OPENCODE_API_KEY;
+  if (!process.env.COP_API_KEY && key && !key.startsWith('REPLACE_WITH')) {
+    process.env.COP_API_KEY = key;
+  }
+  // Also accept the Hermes-style variable when a key is injected into the environment.
+  if (!process.env.COP_API_KEY && process.env.OPENCODE_GO_API_KEY) {
+    process.env.COP_API_KEY = process.env.OPENCODE_GO_API_KEY;
+  }
+  const proxyToken = process.env.PROXY_AUTH_TOKEN;
+  if (!process.env.COP_AUTH_TOKEN && proxyToken && !proxyToken.startsWith('REPLACE_WITH')) {
+    process.env.COP_AUTH_TOKEN = proxyToken;
+  }
+}
+
 const STRATEGIES = ['auto', 'per-request', 'static'];
 const PROBE_HEADERS = ['x-session-id', 'x-client-session-id', 'x-request-id'];
 // 设备级兜底头:仅当上面一个会话头都没出现时才参与。
@@ -47,12 +78,17 @@ function loadConfig(file, env = process.env) {
   if (typeof parsed.baseUrl === 'string' && parsed.baseUrl) cfg.baseUrl = parsed.baseUrl.replace(/\/+$/, '');
   else missing.push('baseUrl');
   if (typeof parsed.apiKey === 'string' && parsed.apiKey) cfg.apiKey = parsed.apiKey;
-  else missing.push('apiKey');
-  if (missing.length) throw new Error(`config: missing: ${missing.join(', ')}`);
+  let missingApiKey = !cfg.apiKey;
   if (Number.isInteger(parsed.port) && parsed.port > 0 && parsed.port < 65536) cfg.port = parsed.port;
   if (typeof env.COP_PORT === 'string' && /^\d+$/.test(env.COP_PORT) && +env.COP_PORT > 0 && +env.COP_PORT < 65536) cfg.port = +env.COP_PORT;
   if (typeof env.COP_BASE_URL === 'string' && env.COP_BASE_URL) cfg.baseUrl = env.COP_BASE_URL.replace(/\/+$/, '');
   if (typeof env.COP_API_KEY === 'string' && env.COP_API_KEY) cfg.apiKey = env.COP_API_KEY;
+  if (cfg.apiKey) missingApiKey = false;
+  if (missing.length || missingApiKey) {
+    const parts = missing.slice();
+    if (missingApiKey) parts.push('apiKey');
+    throw new Error(`config: missing: ${parts.join(', ')}`);
+  }
   // baseUrl 双入口(文件/环境变量)的最终值统一校验:非法或协议不在 http(s) 白名单,启动即拒绝。
   let baseUrlValid = true;
   try {
@@ -79,12 +115,12 @@ function loadConfig(file, env = process.env) {
     if (!HEADER_TOKEN_RE.test(cfg.auth.header)) {
       throw new Error(`config: invalid auth.header: ${JSON.stringify(cfg.auth.header)} (must be an HTTP field-name token)`);
     }
-    if (typeof parsed.auth.token === 'string') cfg.auth.token = parsed.auth.token;
+    // Secrets are never read from config.json; PROXY_AUTH_TOKEN lives in .env.
   }
   if (typeof env.COP_AUTH_TOKEN === 'string' && env.COP_AUTH_TOKEN) cfg.auth.token = env.COP_AUTH_TOKEN;
   // 开鉴权却空令牌 = 以为受保护实则全开放,启动即拒绝
   if (cfg.auth.enabled && !cfg.auth.token.trim()) {
-    throw new Error('config: auth.enabled is true but auth.token is empty (set auth.token in config.json or COP_AUTH_TOKEN env)');
+    throw new Error('config: auth.enabled is true but no access token was found (set PROXY_AUTH_TOKEN in .env)');
   }
   // session.header 不能与 auth.header 同名:proxyRequest 会无条件写入 headers['authorization']=上游 apiKey,
   // 若随后 headers[session.header]=sessionId 与之同名则覆盖上游鉴权头,导致上游 401。无论鉴权是否开启都必须拦截。
@@ -230,9 +266,8 @@ function derivePublicBaseUrl(tunnelCfg, port, readFileFn) {
   return { url: `https://${hostname}/v1`, hostname, error: null };
 }
 
-// Cursor 接入所需的启动提示(纯函数,便于单测):公网 Base URL + 该填的访问令牌。
-// 刻意只打印 auth.token(Cursor 连本代理用的那把),绝不打印 cfg.apiKey(本代理连上游用的那把)——
-// 后者不该出现在任何日志里,打印前者则是为了免去手工翻 config.json。
+// Cursor setup hint (pure function, unit-test friendly): public Base URL + where to find the access token.
+// No secret value is ever printed: cfg.apiKey and cfg.auth.token both stay out of logs.
 function formatCursorSetup(cfg, publicBase) {
   const lines = [];
   if (publicBase && publicBase.url) {
@@ -242,8 +277,8 @@ function formatCursorSetup(cfg, publicBase) {
     lines.push(`Cursor Base URL: unknown (${why}) -- use the tunnel's public HTTPS address + /v1; 127.0.0.1 is rejected by Cursor, see README 公网接入`);
   }
   lines.push(cfg.auth && cfg.auth.enabled
-    ? `Cursor API Key:  ${cfg.auth.token}  (auth.token, not the upstream apiKey)`
-    : 'Cursor API Key:  any non-empty value (auth disabled; set auth.enabled=true + auth.token to require one)');
+    ? 'Cursor API Key:  read PROXY_AUTH_TOKEN from .env (redacted)'
+    : 'Cursor API Key:  any non-empty value (auth disabled)');
   return lines;
 }
 
@@ -626,7 +661,16 @@ function proxyRequest(req, res, hot) {
 }
 
 function createServer(hot) {
-  return http.createServer((rq, rs) => proxyRequest(rq, rs, hot));
+  // Unauthenticated liveness endpoint for Docker/CI healthchecks.
+  // It never touches upstream or exposes any secret.
+  return http.createServer((rq, rs) => {
+    if (rq.method === 'GET' && (rq.url === '/health' || rq.url === '/healthz')) {
+      rs.writeHead(200, { 'content-type': 'application/json' });
+      rs.end(JSON.stringify({ status: 'ok' }));
+      return;
+    }
+    return proxyRequest(rq, rs, hot);
+  });
 }
 
 const CONFIG_DEBOUNCE_MS = 300;
@@ -655,24 +699,26 @@ function cleanupSessionMap(mgr) {
 
 function watchConfig(file, onChange) {
   let timer = null;
-  const watcher = fs.watch(file, () => {
-    clearTimeout(timer);
-    timer = setTimeout(() => onChange(file), CONFIG_DEBOUNCE_MS);
-  });
+  let watcher;
+  try {
+    watcher = fs.watch(file, () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => onChange(file), CONFIG_DEBOUNCE_MS);
+    });
+  } catch (e) {
+    // ENOSPC (inotify watch limit) must not prevent the proxy from starting.
+    console.warn(`[hot-reload] disabled: cannot watch ${file}: ${e.message}`);
+    return null;
+  }
   watcher.on('error', (e) => console.warn(`[hot-reload] watcher error: ${e.message}`)); // 配置文件消失等场景退化为告警,而非未捕获异常崩溃
   return watcher;
 }
 
 function main() {
+  loadDotEnv(path.join(__dirname, '.env'));
   const configFile = path.join(__dirname, 'config.json');
   if (!fs.existsSync(configFile)) {
-    try {
-      fs.copyFileSync(path.join(__dirname, 'config.example.json'), configFile);
-    } catch (e) {
-      console.error(`config: cannot copy template: ${e.message}`);
-      process.exit(1);
-    }
-    console.error(`config.json not found - template copied. Edit ${configFile} (set baseUrl/apiKey), then restart.`);
+    console.error(`config.json not found at ${configFile}. Copy .env.example to .env, fill the secrets, then create config.json.`);
     process.exit(1);
   }
   let cfg;
@@ -684,8 +730,11 @@ function main() {
   }
   const hot = createHotReloader(cfg);
   const srv = createServer(hot);
-  srv.listen(cfg.port, '127.0.0.1', () => {
-    console.log(`cursor-opencode-proxy listening on http://127.0.0.1:${cfg.port} (local listen address only)`);
+  // Optional listen host override (e.g. a tailnet address) without hardcoding an IP in source.
+  const listenHost = (typeof process.env.COP_LISTEN_HOST === 'string' && process.env.COP_LISTEN_HOST.trim())
+    ? process.env.COP_LISTEN_HOST.trim() : '127.0.0.1';
+  srv.listen(cfg.port, listenHost, () => {
+    console.log(`cursor-opencode-proxy listening on http://${listenHost}:${cfg.port}`);
     console.log(`upstream: ${cfg.baseUrl} | session: ${cfg.session.strategy} via header "${cfg.session.header}"`);
     console.log(cfg.auth.enabled
       ? `auth: enabled via header "${cfg.auth.header}"`

@@ -6,7 +6,7 @@ Once the OpenCode Go backend enforced session routing (requiring an `x-opencode-
 
 ## Usage
 
-1. Copy `config.example.json` to `config.json` and fill in `baseUrl` and `apiKey`
+1. Copy `.env.example` to `.env` and fill in `OPENCODE_API_KEY` and `PROXY_AUTH_TOKEN` (secrets live only in `.env`)
 2. `node cursor-opencode-proxy.js`
 3. Expose the local port as a public HTTPS endpoint through a cloudflared named tunnel (see "Public Endpoint"), and use that HTTPS address (not `127.0.0.1`) as Cursor's Base URL
 4. Chat away; with `log.headers: true` the console shows the session headers Cursor actually sends
