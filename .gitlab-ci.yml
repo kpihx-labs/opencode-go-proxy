@@ -1,39 +1,20 @@
-stages:
-  - deploy
+include:
+  - project: 'kpihx-labs/fluid'
+    file: '/assets/ci-templates/docker-compose.yml'
 
 variables:
-  DOCKER_DRIVER: overlay2
-  GIT_CLEAN_FLAGS: -ffdx -e .env
+  FLUID_CARRIERS: "kpihx-pve-debian,kpihx-ubuntu"
+  FLUID_STACK: "opencode-go-proxy"
+  FLUID_PLACEMENT: "single-writer"
+  FLUID_HEALTH_CONTAINER: "cursor-go-proxy"
+  FLUID_DESCRIPTION: "Cursor / OpenCode Go Proxy (cursor-go.kpihx-labs.com)"
+  COMPOSE_PROJECT: "fluid-opencode-go-proxy"
+  COMPOSE_FILE: "docker-compose.yml"
 
-deploy_homelab:
-  stage: deploy
-  tags:
-    - homelab
-  only:
-    - main
-  script:
-    - echo "Deploying opencode-go-proxy to homelab..."
-    - printf 'OPENCODE_API_KEY=%s\n' "$OPENCODE_API_KEY" > .env
-    - printf 'PROXY_AUTH_TOKEN=%s\n' "$PROXY_AUTH_TOKEN" >> .env
-    - docker builder prune -af --filter "until=1h" || true
-    - docker compose -p opencode-go-proxy config -q
-    - docker compose -p opencode-go-proxy down --remove-orphans || true
-    - docker compose -p opencode-go-proxy up -d --build --remove-orphans
+deploy:
+  before_script:
     - |
-      for attempt in $(seq 1 60); do
-        status="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}starting{{end}}' cursor-go-proxy 2>/dev/null || true)"
-        if [ "$status" = "healthy" ]; then break; fi
-        sleep 3
-      done
-    - |
-      status="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}starting{{end}}' cursor-go-proxy 2>/dev/null || true)"
-      if [ "$status" != "healthy" ]; then
-        docker ps -a --filter name=cursor-go-proxy
-        docker logs --tail 120 cursor-go-proxy
-        exit 1
-      fi
-    - docker exec cursor-go-proxy node -e "fetch('http://127.0.0.1:8787/health').then(r=>{if(!r.ok)process.exit(1);console.log('health OK')}).catch(()=>process.exit(1))"
-    # Real end-to-end regression test: runs inside the container, token from its env (never printed)
-    - docker exec -i cursor-go-proxy node - < tests/e2e/structured-output.js
-    - docker logs --tail 40 cursor-go-proxy
-    - docker image prune -f || true
+      set -euo pipefail
+      printf 'OPENCODE_API_KEY=%s\n' "${OPENCODE_API_KEY:-}" > .env
+      printf 'PROXY_AUTH_TOKEN=%s\n' "${PROXY_AUTH_TOKEN:-}" >> .env
+      chmod 600 .env

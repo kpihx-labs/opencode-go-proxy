@@ -2,6 +2,7 @@ name: opencode-go-proxy
 
 services:
   proxy:
+    image: ${CI_REGISTRY_IMAGE:-registry.gitlab.com/kpihx-labs/opencode/opencode-go-proxy}/proxy:latest
     build:
       context: .
       dockerfile: Dockerfile
@@ -34,11 +35,6 @@ services:
       - "traefik.http.routers.cursor-go.tls=true"
       - "traefik.http.routers.cursor-go.tls.certresolver=myresolver"
       - "traefik.http.routers.cursor-go.middlewares=cursor-go-headers"
-
-      - "traefik.http.routers.cursor-go-fallback.rule=Host(`cursor-go.homelab`)"
-      - "traefik.http.routers.cursor-go-fallback.entrypoints=websecure"
-      - "traefik.http.routers.cursor-go-fallback.tls=true"
-      - "traefik.http.routers.cursor-go-fallback.middlewares=cursor-go-headers"
 
       - "traefik.http.services.cursor-go.loadbalancer.server.port=8787"
 
